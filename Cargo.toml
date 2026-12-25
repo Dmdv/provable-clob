@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/clob-core",
+    "crates/clob-ref",
+    "crates/clob-cli",
+]
+exclude = [
+    "guests/clob-guest",
+    "guests/clob-binary-jolt-guest",
+    "prover/nullstar-runner",
+    "prover/jolt-runner",
+    "prover/binary-jolt-runner",
+    "third_party",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Dmdv/provable-clob"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+inline_always = "allow"
+wildcard_imports = "allow"
+doc_markdown = "allow"

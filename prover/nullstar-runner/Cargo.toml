@@ -1,0 +1,21 @@
+[package]
+name = "nullstar-runner"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Fresh-process nullstar@dc9b4942 prover, verifier, trace profiler, and tamper-control harness for provable-clob"
+
+[dependencies]
+magnetar = { package = "nullstar-sdk", path = "../../third_party/nullstar/crates/magnetar", default-features = false, features = ["pcs-whir", "pcs-flock"] }
+libc = "0.2"
+serde_json = "1"
+sha2 = "0.11"
+
+[profile.release]
+debug = 0
+lto = "thin"
+codegen-units = 16
+
+[patch."https://github.com/a16z/jolt"]
+jolt-field = { path = "../../third_party/nullstar/crates/jolt-field" }
+jolt-transcript = { path = "../../third_party/nullstar/crates/jolt-transcript" }

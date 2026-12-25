@@ -1,0 +1,19 @@
+[package]
+name = "clob-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Clean-room no_std deterministic CLOB matching engine (mul=0, div_rem=0 default core)"
+keywords = ["clob", "orderbook", "zkvm", "no-std", "riscv"]
+categories = ["no-std", "finance", "cryptography"]
+
+[features]
+default = []
+alloc = []
+fee-mul = []
+per-order-commit = []
+
+[lints]
+workspace = true

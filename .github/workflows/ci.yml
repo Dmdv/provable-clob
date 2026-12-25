@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-and-guest-reproducibility:
+    name: Format, Clippy, Native Tests & RV64IMAC/RV64I Guest Reproducibility (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.99.1 with rustfmt, clippy, rust-src, and riscv64imac-unknown-none-elf
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy, rust-src
+          targets: riscv64imac-unknown-none-elf
+
+      - name: Cache Cargo registry and git checkouts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-1.99.1-${{ hashFiles('Cargo.lock', 'guests/clob-guest/Cargo.toml', 'guests/clob-guest/Cargo.lock', 'guests/clob-binary-jolt-guest/Cargo.toml', 'guests/clob-binary-jolt-guest/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.99.1-
+
+      - name: Run offline verification suite (fmt, clippy, tests & RV64IMAC/RV64I guest reproducibility)
+        run: ./scripts/verify-all.sh --offline

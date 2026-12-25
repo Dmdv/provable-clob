@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "clob-binary-jolt-guest"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "SDK-free pure RV64I + Xkeccak (Strict decode) guest for a16z/binary-jolt@dc577ca4"
+
+[dependencies]
+clob-core = { path = "../../crates/clob-core", default-features = false }
+
+[[bin]]
+name = "clob_slab_bj"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = false

@@ -1,0 +1,18 @@
+[package]
+name = "clob-ref"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Independent native CLOB reference implementation, synthetic order-flow generators, and differential/model checks"
+
+[dependencies]
+clob-core = { path = "../clob-core", features = ["alloc"] }
+sha3 = "0.10"
+
+[dev-dependencies]
+blake3 = "1.8"
+sha2 = "0.10"
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "binary-jolt-runner"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Fresh-process a16z/binary-jolt@dc577ca4 (Strict RV64I+Xkeccak) prover, verifier, and tamper-control harness for provable-clob"
+
+[dependencies]
+binary-jolt-arith = { path = "../../third_party/binary-jolt/crates/binary-jolt-arith" }
+binary-jolt-isa = { path = "../../third_party/binary-jolt/crates/binary-jolt-isa", features = ["image"] }
+binary-jolt-prover = { path = "../../third_party/binary-jolt/crates/binary-jolt-prover", default-features = false, features = ["arch"] }
+binary-jolt-trace = { path = "../../third_party/binary-jolt/crates/binary-jolt-trace", features = ["emulator"] }
+binary-jolt-verifier = { path = "../../third_party/binary-jolt/crates/binary-jolt-verifier" }
+common = { git = "https://github.com/a16z/jolt", branch = "extension-points", default-features = false }
+libc = "0.2"
+rayon = "1.12"
+serde_json = "1"
+sha2 = "0.11"
+
+[profile.release]
+debug = 0
+lto = "thin"
+codegen-units = 16
+
+[patch.crates-io]
+ark-bn254 = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+ark-ff = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+ark-ec = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+ark-serialize = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }

@@ -1,0 +1,14 @@
+[package]
+name = "clob-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Synthetic CLOB fixture generator and native differential verifier"
+
+[dependencies]
+clob-core = { path = "../clob-core", features = ["alloc"] }
+clob-ref = { path = "../clob-ref" }
+
+[lints]
+workspace = true
