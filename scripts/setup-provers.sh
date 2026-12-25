@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Clones and pins upstream zkVM provers into third_party/{jolt,nullstar,binary-jolt}.
+# Clones and pins upstream zkVM provers into third_party/{jolt,nullstar,binary-jolt}. The 4 runners
+# share these 3 checkouts: jolt-runner (Dory) and jolt-akita-runner (Akita) both build against jolt.
 #
 # Usage:
 #   ./scripts/setup-provers.sh [all|jolt|nullstar|binary-jolt]
@@ -57,7 +58,7 @@ case "$SELECTOR" in
     setup_one binary-jolt "$BINARY_JOLT_URL" "$BINARY_JOLT_PIN"
     ;;
   -h|--help)
-    sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)

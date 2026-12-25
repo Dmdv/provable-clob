@@ -38,4 +38,3 @@ ark-serialize = { git = "https://github.com/a16z/arkworks-algebra", branch = "de
 jolt-field = { path = "../../third_party/jolt/crates/jolt-field" }
 jolt-poly = { path = "../../third_party/jolt/crates/jolt-poly" }
 jolt-transcript = { path = "../../third_party/jolt/crates/jolt-transcript" }
-jolt-inlines-ntt = { path = "../../third_party/jolt/jolt-inlines/ntt" }

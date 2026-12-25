@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 description = "Fresh-process nullstar@dc9b4942 prover, verifier, trace profiler, and tamper-control harness for provable-clob"
 
 [dependencies]
-magnetar = { package = "nullstar-sdk", path = "../../third_party/nullstar/crates/magnetar", default-features = false, features = ["pcs-whir", "pcs-flock"] }
+magnetar = { package = "nullstar-sdk", path = "../../third_party/nullstar/crates/magnetar", default-features = false, features = ["pcs-whir", "pcs-flock", "pcs-akita"] }
 libc = "0.2"
 serde_json = "1"
 sha2 = "0.11"

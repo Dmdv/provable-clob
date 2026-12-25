@@ -2,7 +2,7 @@
 
 > [!WARNING]
 > **Research & Non-ZK Scope Note**
-> `LayerZero-Labs/nullstar` and `a16z/binary-jolt` are experimental, unaudited research prototypes and are **NOT zero-knowledge**; `a16z/jolt` is built without its `zk` feature (upstream has one; it was not measured here). Guest inputs, advice, and memory contents are not hidden. Upstream has not admitted the `nullstar` proof kind used here: its public `e2e::verify` refuses it (`kind 1 is not admitted`), so every `nullstar` number uses the test-only `e2e::verify_unadmitted` path. All results below use **100% synthetic, deterministic, public order-flow fixtures**.
+> `LayerZero-Labs/nullstar` and `a16z/binary-jolt` are experimental, unaudited research prototypes and are **NOT zero-knowledge**; `a16z/jolt` is built without its `zk` feature (upstream has one for the Dory backend; it was not measured here), and its Akita backend has no zero-knowledge mode. Guest inputs, advice, and memory contents are not hidden. Upstream has not admitted the `nullstar` proof kind used here: its public `e2e::verify` refuses it (`kind 1 is not admitted`), whichever commitment backend made the proof, so every `nullstar` number uses the test-only `e2e::verify_unadmitted` path. All results below use **100% synthetic, deterministic, public order-flow fixtures**.
 
 All tables separate `guest_steps`, `active_rows`, `padded_rows (2^n)`, `n`, `ell`, `mul`, `div_rem`, `preprocess_ms`, `prove_ms`, `verify_ms`, `proof_bytes`, `peak_rss_bytes`, and `proof_sha256` rather than collapsing metrics into a single `cycles/order` number. The raw JSONL behind every table is in [`benchmarks/data/`](../benchmarks/data).
 
@@ -17,23 +17,26 @@ Every proof covers one self-contained batch executed from an empty book; see [Sc
 | **Host Machine** | Apple Mac Studio, Apple M3 Ultra (32 CPU cores: 24P + 8E, 80-core GPU), 512 GiB unified RAM (`549,755,813,888 B`), macOS Darwin 27.2.0 `arm64` (`FEAT_AES=1`, `FEAT_PMULL=1`) |
 | **Guest Compiler** | `rustc 1.99.1`, `riscv64imac-unknown-none-elf`, `CARGO_PROFILE_RELEASE_TRIM_PATHS=all`, `lto="fat"`, `codegen-units=1` (pure `no_std`, no musl cross-compiler) |
 | **Prover 1 (`a16z/jolt`)** | `a16z/jolt@708e6a0519e372065b0f504e31c85fb7fe5b5bba`, `rustc 1.99.1`, `RUSTFLAGS="-C target-cpu=native"`, prime-field BN254 Dory CPU (`ProgramPreprocessingMode::Full`, built without the `zk` feature) |
-| **Prover 2 (`nullstar`)** | `LayerZero-Labs/nullstar@dc9b4942992c6928fee1c070b0f29a86042e6918`, `rustc 1.95.0`, `RUSTFLAGS="-C target-cpu=native"`, `RoomAllocator`, Binary WHIR (`whir-quarter` / `whir-per-role`) & `flock`, `Module::KeccakCheckedStore` / `Module::KeccakGkrCheckedStore` |
+| **Prover 1b (`a16z/jolt` Akita)** | Same checkout and toolchain, separate binary (`jolt-akita-runner`, Cargo feature `akita`): 128-bit prime field `Prime128Offset6A23801F`, `JoltBackend::optimized()` on the CPU, full-program mode, trace chunk profile `w1r0` (upstream default), dense catalogs `w8r2`, `LayerZero-Labs/akita@d50f700fb1a292395a717cef0e6f437c7ce2cdb1` |
+| **Prover 2 (`nullstar`)** | `LayerZero-Labs/nullstar@dc9b4942992c6928fee1c070b0f29a86042e6918`, `rustc 1.95.0`, `RUSTFLAGS="-C target-cpu=native"`, `RoomAllocator`, Binary WHIR (`whir-quarter` / `whir-per-role`), `flock` & `akita` (LaBinius binary-source opening, `LayerZero-Labs/akita@90af197f0671d5ddbfaa531597d8a8b66048734e`, branch `experimental`), `Module::KeccakCheckedStore` / `Module::KeccakGkrCheckedStore` |
 | **Prover 3 (`binary-jolt`)** | `a16z/binary-jolt@dc577ca4626586df17e26b4b92b4792a91643758`, `rustc 1.99.1`, `RUSTFLAGS="-C target-cpu=native"`, `Configuration::RV64I.with(Addon::Xkeccak)`, `DecodeMode::Strict`, `ProgramMode::Public`, `DescriptorPolicy::release()`, Binary WHIR (`WhirBits`) |
-| **Runner Build Profile** | All 3 runners: `lto = "thin"`, `codegen-units = 16`. That matches upstream `nullstar`. Upstream `a16z/jolt` and `a16z/binary-jolt` release profiles use `lto = "fat"`, so those two may run faster under their own profile; the difference was not measured. |
-| **Transitive Git Pins (`Cargo.lock`, `--locked`)** | `a16z/arkworks-algebra@c9058afa3a01cbe76edf59ae919e6ab6629d2e6f` (branch `dev/twist-shout`), `a16z/jolt@853ab6046d25580d841d7cd7e934d0b0322ebd94` (branch `extension-points`), `a16z/jolt@92688c2d4618a84e2012cc72c1c46fc2bb1b587b`, `LayerZero-Labs/ZeroOS@c572b88a643474317e4b0c7e53ac722a98a0e050` |
+| **Runner Build Profile** | All 4 runners: `lto = "thin"`, `codegen-units = 16`. That matches upstream `nullstar`. Upstream `a16z/jolt` and `a16z/binary-jolt` release profiles use `lto = "fat"`, so those two may run faster under their own profile; the difference was not measured. |
+| **Transitive Git Pins (`Cargo.lock`, `--locked`)** | `a16z/arkworks-algebra@c9058afa3a01cbe76edf59ae919e6ab6629d2e6f` (branch `dev/twist-shout`), `a16z/jolt@853ab6046d25580d841d7cd7e934d0b0322ebd94` (branch `extension-points`), `a16z/jolt@92688c2d4618a84e2012cc72c1c46fc2bb1b587b`, `a16z/jolt@1976ced1bb8777af51c706c9c2fee15b3de5a10a`, the two `LayerZero-Labs/akita` revisions above, `LayerZero-Labs/ZeroOS@c572b88a643474317e4b0c7e53ac722a98a0e050` |
 | **Guest `MemoryConfig`** | RV64IMAC: `max_input_size=65536`, `max_output_size=4096`, `max_trusted_advice_size=4096`, `max_untrusted_advice_size=4096` (`262144` for `clob_slab_keccak_advice`), `stack_size=131072`, `heap_size=524288` (`L = 17`). RV64I (`clob_slab_bj`): `max_input_size=65536`, `max_output_size=4096`, `stack_size=131072`, `heap_size=0`. |
-| **Measurement Protocol** | Every benchmark point runs **fresh OS processes** (`1` warmup + `5` measured processes, strictly alternating across compared conditions; `1` warmup + `3` measured for the `jolt` Dory thread sweep). Reported timings and RSS (`getrusage(RUSAGE_SELF).ru_maxrss`) are medians over measured runs with `[min..max]` ranges for `prove_ms`. `preprocess_ms` and `witness_ms` are timed separately from `prove_ms` and `verify_ms`. |
-| **Derived Metrics** | Ratios and prove-only orders/s are computed from the displayed medians and rounded once. End-to-end figures sum the unrounded stage medians and are rounded once. Starting every figure from unrounded medians changes it by at most 1 in the last digit. |
+| **Measurement Protocol** | Every benchmark point runs **fresh OS processes** (`1` warmup + `5` measured processes, strictly alternating across compared conditions; `1` warmup + `3` measured for the `jolt` Dory thread sweep and for all of campaign C, which also gates on host load, see §3). Reported timings and RSS (`getrusage(RUSAGE_SELF).ru_maxrss`) are medians over measured runs with `[min..max]` ranges for `prove_ms`. `preprocess_ms` and `witness_ms` are timed separately from `prove_ms` and `verify_ms`. |
+| **Derived Metrics** | Ratios and prove-only orders/s are computed from the displayed medians and rounded once. End-to-end figures sum the unrounded stage medians and are rounded once; they include verification in campaign C (§3) and leave it out in §4.4. Starting every figure from unrounded medians changes it by at most 1 in the last digit. |
 
 **Single-host caveat.** Every number comes from one Apple Silicon machine. The binary-field provers use its carry-less multiply (`FEAT_PMULL`), while BN254 arithmetic has no comparable hardware support there. Expect different ratios on other CPUs.
 
 ### Security & Assumption Classes
 
-The three stacks are different security products. These are upstream's own statements at the pinned commits; nothing here was independently analyzed.
+The five stacks are different security products. These are upstream's own statements at the pinned commits; nothing here was independently analyzed.
 
 | Stack | Assumption class | Level stated upstream | Not covered |
 | --- | --- | --- | --- |
 | `a16z/jolt` Dory | Pairing-based polynomial commitment over BN254 | Fiat–Shamir: on BN254 (`\|C\| ≈ 2^254`), every priced per-challenge loss is far below `2^-128` (`0` grinding bits). Curve: no security level stated upstream; external literature estimates BN254 near 100 bits after Kim–Barbulescu (2016) extended tower-NFS attacks. | Post-quantum security (discrete-log assumptions); the `zk` feature is off |
+| `a16z/jolt` Akita | Lattice-based: Module-SIS over a 128-bit prime field; Fiat–Shamir in the classical random-oracle model | Module-SIS: the planner admits an instance only if its ADPS16 quantum Core-SVP estimate is at least 169 bits, the cost of the ML-DSA-65 forgery attack (NIST category 3). Fiat–Shamir and challenge spaces separately target 128 bits per random-oracle query, with proof of work where the 128-bit field needs it. | An end-to-end bound: upstream Akita calls these "statements about two concrete models, not an end-to-end security bound, classical or quantum". The estimate does not price attacks on ring or module structure or the loss of the reduction; there is no QROM analysis. Akita "is not yet a formally audited production release". No zero-knowledge mode: `akita` with `zk` is a compile error |
+| `nullstar` Akita / LaBinius | Lattice-based: Module-SIS with a binary-source opening; classical random-oracle model | Every induced Module-SIS instance at 169 modeled quantum bits or more (the lowest, 169.3, on rows from `2^27` to `2^31` carriers); each Fiat–Shamir challenge at most `2^-128` per query, grinding included; about `2^-96.8` single-proof interactive union-bound error without grinding for the worst admitted layout | The estimator treats the ring as unstructured. Binary-source extraction and binary-root composition are proved for up to `2^26` carriers. The composition theorem (`thm:pcs`) is stated for upstream's base execution argument at `17 <= n <= 24`. The runs here have `n = 17..21` but are Jolt-guest (`kind 1`) proofs, for which upstream gives a proof sketch of a conditional theorem (`thm:k1-slots`); the `--checked-stores` Keccak circuit has only a conditional binding argument. Upstream describes the binary-root composition as "reviewed only by AI agents" and says that the base theorem "still awaits independent human review". **Upstream Akita makes no security claim for this route.** No aggregate, end-to-end or QROM claim; proof kind not admitted |
 | `nullstar` WHIR, rate 1/4 | Hash-based (Keccak-256 Merkle), Johnson list-decoding regime, classical random-oracle model | At most `2^-128` per query for each challenge, grinding included (WHIR schedules derived at 129 bits, certified at 128 per site); upstream also reports (not gated) about `2^-96.8` single-proof interactive union-bound error without grinding for its worst admitted layout (`2^30` cycles, largest M/pair tables, two BitZ projections; `~2^-97.8` with one) | No aggregate, end-to-end, QROM or post-quantum claim; "security analysis is incomplete"; proof kind not admitted |
 | `a16z/binary-jolt` WHIR, rate 1/2 | Hash-based, Johnson regime, classical adversary | At most `2^-128` per query after grinding and at least 127.133 bits average-case for an admitted single proof | The step from independent oracles to one shared Keccak-f permutation has no certified level; quantum adversaries are not treated |
 
@@ -59,7 +62,7 @@ The 9 guest ELFs at the current revision, as tracked in [`scripts/guest-elf-mani
 
 ### 2.2 Trace Parity With the Measured ELFs
 
-The published timings were measured on earlier builds of the same guests (§2.3). Since then `execute_batch` checks the batch length once, before touching the book, and with that bound established LLVM drops the per-field bounds checks from order decoding. `--trace-only` runs of both sets on the same fixtures show fewer guest steps and otherwise unchanged proving parameters:
+The campaign A and B timings (§4–§7) were measured on earlier builds of the same guests (§2.3); campaign C (§3) uses the ELFs of §2.1. Since then `execute_batch` checks the batch length once, before touching the book, and with that bound established LLVM drops the per-field bounds checks from order decoding. `--trace-only` runs of both sets on the same fixtures show fewer guest steps and otherwise unchanged proving parameters:
 
 | Guest | Fixture | `guest_steps` (campaign -> current) | Delta | `active_rows` (campaign -> current) | `padded_rows` | `mul` / `div_rem` / `ell` |
 | --- | --- | --- | ---: | --- | ---: | --- |
@@ -77,24 +80,203 @@ The published timings were measured on earlier builds of the same guests (§2.3)
 
 In every row `padded_rows`, `n`, `w_f`, `r_pool`, `mul`, `div_rem` and `ell` are identical, active rows fall by exactly the number of guest steps saved, and outputs match the native matcher. `clob_slab_bj` reports `0` unaligned accesses; the RV64IMAC reference tracer aborts on any misaligned access, so its completed traces have none either.
 
-The padded trace size sets the `2^n` bucket and is unchanged for every published row except the `N = 85/86` cliff pair; inside a single bucket, proving time still varied by up to `15%` (`nullstar`) and `30%` (`a16z/jolt`) with active rows in the published runs, so the current ELFs are expected to prove slightly faster. The timings themselves were not re-measured on the current ELFs. Current ELFs produce different `proof_sha256` values, since the proven program differs, and the `2^17 -> 2^18` padding cliff of §5.1 moves from `N = 85/86` to `N = 87/88` (`130,842 -> 131,468` active rows).
+The padded trace size sets the `2^n` bucket and is unchanged for every published row except the `N = 85/86` cliff pair; inside a single bucket, proving time still varied by up to `16%` (`nullstar`) and `30%` (`a16z/jolt`) with active rows in the published runs, so the current ELFs are expected to prove slightly faster than campaigns A and B show. Campaign C measures them directly for the headline conditions, at `T = 16` and `T = 32`; the ablations of §5–§7 were not repeated. Current ELFs produce different `proof_sha256` values, since the proven program differs, and the `2^17 -> 2^18` padding cliff of §6.1 moves from `N = 85/86` to `N = 87/88` (`130,842 -> 131,468` active rows).
 
 ### 2.3 Benchmark Campaigns
 
 | Campaign | Raw log | Processes | Tables | Guest ELFs (`elf_sha256` prefix) |
 | --- | --- | ---: | --- | --- |
-| **A** | [`nullstar_campaign_a.jsonl`](../benchmarks/data/nullstar_campaign_a.jsonl) | 224 | §5, `nullstar` rows of §6 | `clob_slab` `83c514828324a38d`, `clob_slab_feemul` `c8b11d065a4bc454`, `clob_slab_perorder` `6e937b5d2a9c2e76`, `clob_btreemap` `cf4df095f476471b`, `clob_trusted` `8d935d18c1638df1` |
-| **B** | [`jolt_dory_benchmarks.jsonl`](../benchmarks/data/jolt_dory_benchmarks.jsonl) | 66 | §3, §4.2, `a16z/jolt` row of §6 | `clob_slab` `0dab2c764cc9954e`, `clob_slab_sha256` `2bd5a59ccc69765f`, `clob_slab_blake3` `5d3e2a4621878532` |
-| **B** | [`binary_jolt_benchmarks.jsonl`](../benchmarks/data/binary_jolt_benchmarks.jsonl) | 42 | §3, `a16z/binary-jolt` row of §6 | `clob_slab_bj` `9834798e43d094b9` |
-| **B** | [`nullstar_hash_ablation.jsonl`](../benchmarks/data/nullstar_hash_ablation.jsonl) | 90 | §3, §4.1 | `clob_slab` `0dab2c764cc9954e`, `clob_slab_sha256` `2bd5a59ccc69765f`, `clob_slab_blake3` `5d3e2a4621878532`, `clob_slab_keccak_advice` `943e08731fee4977` |
+| **C** | [`campaign-c-jolt-akita.jsonl`](../benchmarks/data/campaign-c-jolt-akita.jsonl) | 36 | §3 | current manifest (§2.1) |
+| **C** | [`campaign-c-nullstar-akita.jsonl`](../benchmarks/data/campaign-c-nullstar-akita.jsonl) | 41 | §3 | current manifest (§2.1) |
+| **C** | [`campaign-c-matched-headline.jsonl`](../benchmarks/data/campaign-c-matched-headline.jsonl) | 48 | §3 | current manifest (§2.1) |
+| **C** | [`campaign-c-t16-headline.jsonl`](../benchmarks/data/campaign-c-t16-headline.jsonl) | 28 | §3.1 | current manifest (§2.1) |
+| **C** | [`campaign-c-negatives.jsonl`](../benchmarks/data/campaign-c-negatives.jsonl) | 2 | §3.6 | current manifest (§2.1) |
+| **A** | [`nullstar_campaign_a.jsonl`](../benchmarks/data/nullstar_campaign_a.jsonl) | 224 | §6, `nullstar` rows of §7 | `clob_slab` `83c514828324a38d`, `clob_slab_feemul` `c8b11d065a4bc454`, `clob_slab_perorder` `6e937b5d2a9c2e76`, `clob_btreemap` `cf4df095f476471b`, `clob_trusted` `8d935d18c1638df1` |
+| **B** | [`jolt_dory_benchmarks.jsonl`](../benchmarks/data/jolt_dory_benchmarks.jsonl) | 66 | §4, §5.2, `a16z/jolt` row of §7 | `clob_slab` `0dab2c764cc9954e`, `clob_slab_sha256` `2bd5a59ccc69765f`, `clob_slab_blake3` `5d3e2a4621878532` |
+| **B** | [`binary_jolt_benchmarks.jsonl`](../benchmarks/data/binary_jolt_benchmarks.jsonl) | 42 | §4, `a16z/binary-jolt` row of §7 | `clob_slab_bj` `9834798e43d094b9` |
+| **B** | [`nullstar_hash_ablation.jsonl`](../benchmarks/data/nullstar_hash_ablation.jsonl) | 90 | §4, §5.1 | `clob_slab` `0dab2c764cc9954e`, `clob_slab_sha256` `2bd5a59ccc69765f`, `clob_slab_blake3` `5d3e2a4621878532`, `clob_slab_keccak_advice` `943e08731fee4977` |
 
-- **Do not compare timings across tables.** The same nominal condition (`clob_slab`, `balanced-1024`, inline Keccak, WHIR quarter, `T = 16`) has a median `prove_ms` of `371.3` in the scaling run (§5.1), `465.5` in the hash comparison (§3.3) and `473.2` in the fee-`MUL` pair (§5.3), a spread of up to `27.44%` between independent macOS runs. Speedups are valid only between rows that were measured alternately in the same experiment.
+- **Campaign C is the only one measured on the ELFs this revision builds.** Its scripts refuse to start if a guest ELF differs from `scripts/guest-elf-manifest.tsv`. Campaigns A and B predate the stripped ELFs and stay published for the ablations, which they alone cover.
+- **Do not compare timings across tables.** The same nominal condition (`clob_slab`, `balanced-1024`, inline Keccak, WHIR quarter, `T = 16`) has a median `prove_ms` of `371.3` in the scaling run (§6.1), `465.5` in the hash comparison (§4.3) and `473.2` in the fee-`MUL` pair (§6.3), a spread of up to `27.44%` between independent macOS runs. Speedups are valid only between rows that were measured alternately in the same experiment.
 - **Campaign A and B builds of a guest are equivalent for proving.** `clob_slab` has the same `elf_len`, `guest_steps`, `active_rows` and `proof_sha256` in both, although the file digests differ.
-- **Campaign digests are host-specific.** Those ELFs still carried symbol names and a linker version string that depend on the checkout path and host toolchain. Rebuilding the campaign B sources on Linux `x86_64` gave identical `.text`, `.rodata`, `.data` and `.tdata` sections but different file digests. Current builds strip both.
+- **Campaign A and B digests are host-specific.** Those ELFs still carried symbol names and a linker version string that depend on the checkout path and host toolchain. Rebuilding the campaign B sources on Linux `x86_64` gave identical `.text`, `.rodata`, `.data` and `.tdata` sections but different file digests. Current builds strip both.
 
 ---
 
-## 3. 3-Prover End-to-End Stack Comparison (Keccak-256, `RAYON_NUM_THREADS=16`)
+## 3. Campaign C: 5 Stacks on the Current Guest ELFs (16 and 32 Threads)
+
+This is the main comparison of this repository. All five stacks ran on the guest ELFs that the current revision builds and [`scripts/guest-elf-manifest.tsv`](../scripts/guest-elf-manifest.tsv) tracks (§2.1), on identical batches, interleaved on one host:
+
+| Guest | Stacks | `elf_sha256` |
+| --- | --- | --- |
+| `clob_slab` | `a16z/jolt` Dory and Akita, `nullstar` inline Keccak (WHIR and Akita) | `988b3552d42ea730a52a7c7f3629cf8c31513eb8fb658638ba61028a296fb572` |
+| `clob_slab_keccak_advice` | `nullstar --checked-stores` (WHIR and Akita) | `4e4bd96005f148675503d234c3ec593066f2e6486b71eff7c810cf286d468fee` |
+| `clob_slab_bj` | `a16z/binary-jolt` | `2ac896618eaedb2e128fdd658800003f22225d1ae2d6fe6ebd49fc3751edace9` |
+| `clob_slab_sha256`, `clob_slab_blake3` | `a16z/jolt` Akita hash comparison (§3.5) | see §2.1 |
+
+- **Protocol.** Each condition has 1 warmup and 3 measured fresh processes. Within a table, one iteration runs every condition once before the next iteration starts. The `T = 16` and `T = 32` headline tables come from two separate blocks; only the sweeps of §3.4 alternate thread counts.
+- **Host load.** A process counts only if the CPU was at least 70% idle in the second before it and the second after it; otherwise it was repeated, whatever its timing. That happened 3 times. The `T = 32` headline, `a16z/jolt` sweep and hash rows saw 73%–90% idle (mean 84.0%), the `T = 16` headline rows 74%–93% (mean 83.0%) and the `nullstar` Akita sweep 75%–82% (mean 78.1%). An earlier pass without this gate was discarded because other work on the host left as little as 0% idle; its proofs were bit-identical.
+- **What that means at 32 threads.** 73%–90% idle on 32 cores is background work worth 3 to 9 cores, about 5 on average. At `T = 32` the prover competes with that work for cores; at `T = 16` there are enough free cores for both. The thread sweeps therefore cannot fully separate a prover's own thread scaling from contention on this host, and a quiet host may show better `T = 32` timings than these tables.
+- **End-to-end** means `trace or call discovery + witness + prove + verify` for every stack. One-time preprocessing is listed separately. §4.4 uses the older definition without verification.
+- **Timer boundary at the wire.** Both `a16z/jolt` runners prove to and verify from an in-memory proof object, so `prove_ms` leaves out its serialization and `verify_ms` its decoding. The `nullstar` and `binary-jolt` provers return serialized bytes and their verifiers read them, so both timers include that work.
+- **Three samples** give a median and a range but no confidence interval. The same `a16z/jolt` Akita condition (`balanced-256`, `T = 32`) appears in three blocks with medians of 800.2, 880.6 and 886.6 ms, so treat differences near 10% as noise.
+
+### 3.1 `N = 1,024` Balanced Orders
+
+With `RAYON_NUM_THREADS=16`:
+
+| Stack | Family | `guest_steps` | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) | `proof_sha256` (first 16 hex) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `a16z/jolt` Dory | Pairing | 497,273 | 1,436,052 | `2^21` | 4,806.8 `[4,716.9..4,863.7]` | 213 | 4,878.5 | 210 | 35.94 | 91,075 | 996.7 | `d1bca142f9d4648e` |
+| `a16z/jolt` Akita | Lattice | 497,273 | 1,436,052 | `2^21` | 938.6 `[854.3..949.0]` | 1,091 | 982.3 | 1,042 | 7.64 | 95,188 | 971.9 | `76ca5da2cd40a6b2` |
+| `nullstar` Akita, inline Keccak | Lattice | 497,273 | 1,261,237 | `2^21` | 1,057.3 `[1,015.9..1,091.0]` | 969 | 1,148.3 | 892 | 7.97 | 116,813 | 2,249.5 | `85d7a722005bd87e` |
+| `nullstar` Akita, `--checked-stores` | Lattice | 526,065 | 539,241 | `2^20` | 957.6 `[896.0..997.3]` | 1,069 | 1,050.4 | 975 | 8.99 | 124,942 | 2,096.2 | `0c242ff152d9bcc4` |
+| `nullstar` WHIR, inline Keccak | Hash | 497,273 | 1,261,237 | `2^21` | 365.7 `[350.6..406.3]` | 2,800 | 458.9 | 2,231 | 8.59 | 252,021 | 1,024.7 | `c208b00e3d71a0e1` |
+| `nullstar` WHIR, `--checked-stores` | Hash | 526,065 | 539,241 | `2^20` | 252.6 `[240.6..253.4]` | 4,054 | 350.9 | 2,918 | 9.44 | 245,077 | 532.4 | `f023f433a8349615` |
+| `a16z/binary-jolt` WHIR | Hash | 490,502 | 490,502 | `2^19` | 96.3 `[95.8..104.5]` | 10,633 | 113.9 | 8,993 | 1.51 | 268,920 | 307.3 | `8f872de6ad6baf96` |
+
+With `RAYON_NUM_THREADS=32`:
+
+| Stack | Family | `guest_steps` | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) | `proof_sha256` (first 16 hex) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `a16z/jolt` Dory | Pairing | 497,273 | 1,436,052 | `2^21` | 4,206.4 `[4,109.1..4,235.4]` | 243 | 4,279.6 | 239 | 36.82 | 91,075 | 1,308.4 | `d1bca142f9d4648e` |
+| `a16z/jolt` Akita | Lattice | 497,273 | 1,436,052 | `2^21` | 1,190.4 `[1,174.5..1,221.4]` | 860 | 1,237.3 | 828 | 10.45 | 95,188 | 945.1 | `76ca5da2cd40a6b2` |
+| `nullstar` Akita, inline Keccak | Lattice | 497,273 | 1,261,237 | `2^21` | 1,476.7 `[1,446.5..1,485.2]` | 693 | 1,581.2 | 648 | 10.91 | 116,813 | 2,355.6 | `85d7a722005bd87e` |
+| `nullstar` Akita, `--checked-stores` | Lattice | 526,065 | 539,241 | `2^20` | 1,411.4 `[1,374.2..1,444.3]` | 726 | 1,514.7 | 676 | 10.26 | 124,942 | 2,167.6 | `0c242ff152d9bcc4` |
+| `nullstar` WHIR, inline Keccak | Hash | 497,273 | 1,261,237 | `2^21` | 500.7 `[483.9..500.9]` | 2,045 | 602.4 | 1,700 | 10.61 | 252,021 | 1,062.3 | `c208b00e3d71a0e1` |
+| `nullstar` WHIR, `--checked-stores` | Hash | 526,065 | 539,241 | `2^20` | 369.1 `[365.4..369.9]` | 2,774 | 473.7 | 2,162 | 10.50 | 245,077 | 574.4 | `f023f433a8349615` |
+| `a16z/binary-jolt` WHIR | Hash | 490,502 | 490,502 | `2^19` | 136.7 `[132.3..148.0]` | 7,491 | 156.8 | 6,532 | 1.50 | 268,920 | 399.5 | `8f872de6ad6baf96` |
+
+`a16z/jolt` Dory rows do not record guest steps; their `guest_steps` value is the one its Akita runner counted on the identical ELF and batch.
+
+Cross-stack ratios depend on the thread count, because the stacks do not scale alike on this 24P + 8E host:
+
+| `prove_ms` ratio at `N = 1,024` | `T = 16` | `T = 32` |
+| --- | ---: | ---: |
+| `a16z/jolt` Dory / `a16z/jolt` Akita | `5.12×` | `3.53×` |
+| `nullstar` Akita, inline Keccak / `nullstar` WHIR, inline Keccak | `2.89×` | `2.95×` |
+| `nullstar` Akita, `--checked-stores` / `nullstar` WHIR, `--checked-stores` | `3.79×` | `3.82×` |
+| `a16z/jolt` Dory / `a16z/binary-jolt` WHIR | `49.91×` | `30.77×` |
+| `a16z/jolt` Akita / `a16z/binary-jolt` WHIR | `9.75×` | `8.71×` |
+| `nullstar` WHIR, `--checked-stores` / `a16z/binary-jolt` WHIR | `2.62×` | `2.70×` |
+| `a16z/jolt` Akita / `nullstar` WHIR, `--checked-stores` | `3.72×` | `3.23×` |
+
+Where the time goes at `T = 32`:
+
+| Stack | One-time `preprocess_ms` | Trace / discovery ms | `witness_ms` | `prove_ms` | `verify_ms` | End-to-end ms | µs / padded row |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `a16z/jolt` Dory | 1,898.6 | 36.3 | 0.003 | 4,206.4 | 36.82 | 4,279.6 | 2.01 |
+| `a16z/jolt` Akita | 160.8 | 36.5 | 0.004 | 1,190.4 | 10.45 | 1,237.3 | 0.568 |
+| `nullstar` Akita, inline Keccak | 162.0 | — | 93.6 | 1,476.7 | 10.91 | 1,581.2 | 0.704 |
+| `nullstar` Akita, `--checked-stores` | 141.0 | 29.4 | 63.6 | 1,411.4 | 10.26 | 1,514.7 | 1.35 |
+| `nullstar` WHIR, inline Keccak | 17.7 | — | 91.1 | 500.7 | 10.61 | 602.4 | 0.239 |
+| `nullstar` WHIR, `--checked-stores` | 7.3 | 29.1 | 64.9 | 369.1 | 10.50 | 473.7 | 0.352 |
+| `a16z/binary-jolt` WHIR | 1.2 | 14.9 | 3.7 | 136.7 | 1.50 | 156.8 | 0.261 |
+
+- **Akita backend against Dory backend on the same trace.** `a16z/jolt` proves the same trace of the same ELF in both builds. With Akita, proving is `5.12×` faster at `T = 16` and `3.53×` at `T = 32` (end-to-end `4.97×` and `3.46×`), verification is `4.70×` and `3.52×` faster, and the proof is `4.5%` larger. Three things change together between the two builds: the commitment scheme (Dory to Akita), the proof system's field (254-bit BN254 scalars to the 128-bit `Prime128Offset6A23801F`, which speeds up every sumcheck) and the committed layout (fused increment columns instead of separate `RdInc` and `RamInc` polynomials). The runner times proving as one stage, so the speedup cannot be attributed to the commitment scheme alone.
+- **How that gain grows.** At `T = 32` it is `2.02×` at `N = 64`, `2.46×` at `N = 256` and `3.53×` at `N = 1,024`. The last step is not trace size alone: `2^21` rows is also the first size at which upstream switches Akita's trace opening to a setup-offloaded schedule (`RECURSIVE_TRACE_LOG_T_CUTOVER = 21`).
+- **Lattice against hash on the same trace.** `nullstar` changes only the commitment backend. At `N = 1,024` with inline Keccak, Akita proofs are `2.16×` smaller than WHIR proofs, but proving takes `2.89×` as long at `T = 16` and `2.95×` at `T = 32`, with `2.22×` the memory at `T = 32`. With `--checked-stores` the factors are `1.96×`, `3.79×`, `3.82×` and `3.77×`. Small batches are much worse for Akita: at `N = 64` and `T = 32` its proofs are `1.69×`–`1.70×` smaller and take `6.03×`–`6.24×` as long.
+- **Dedicated Keccak advice pays off less under Akita.** At `T = 32`, halving the padded trace speeds `nullstar` up by `1.36×` on WHIR, but shows no gain outside the noise on Akita (`1.05×`). At `T = 16` the factors are `1.45×` and `1.10×`.
+- **`binary-jolt` is the fastest prover at both thread counts.** At `T = 16` it is `49.91×` ahead of `a16z/jolt` Dory, `9.75×` ahead of `a16z/jolt` Akita and `2.62×` ahead of `nullstar` WHIR with `--checked-stores`; at `T = 32` the factors are `30.77×`, `8.71×` and `2.70×`. It also has the largest proofs. Its trace fills 93.6% of `2^19`, which leaves 6.4% before the padded size doubles. The confounders listed in §4 apply here as well, except that the guest step gap is down to `1.4%`.
+
+### 3.2 `N = 256` Balanced Orders (`T = 32`)
+
+| Stack | Family | `guest_steps` | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) | `proof_sha256` (first 16 hex) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `a16z/jolt` Dory | Pairing | 136,981 | 371,553 | `2^19` | 2,182.1 `[2,120.6..2,211.2]` | 117 | 2,227.8 | 115 | 33.55 | 86,743 | 605.1 | `ee2cf91a300189fb` |
+| `a16z/jolt` Akita | Lattice | 136,981 | 371,553 | `2^19` | 886.6 `[841.1..888.4]` | 289 | 907.7 | 282 | 8.29 | 93,840 | 563.2 | `8bfad6770933c488` |
+| `nullstar` Akita, inline Keccak | Lattice | 136,981 | 324,841 | `2^19` | 1,266.6 `[1,248.8..1,305.1]` | 202 | 1,316.2 | 194 | 9.46 | 121,238 | 1,982.7 | `98de77f89c023832` |
+| `nullstar` Akita, `--checked-stores` | Lattice | 144,061 | 147,301 | `2^18` | 1,076.6 `[1,003.5..1,115.5]` | 238 | 1,124.8 | 228 | 10.71 | 122,138 | 2,022.1 | `b6d68168fc7422b1` |
+| `nullstar` WHIR, inline Keccak | Hash | 136,981 | 324,841 | `2^19` | 282.8 `[276.0..286.2]` | 905 | 330.1 | 775 | 9.76 | 234,108 | 363.2 | `1ea5c18addadbf31` |
+| `nullstar` WHIR, `--checked-stores` | Hash | 144,061 | 147,301 | `2^18` | 226.5 `[222.2..230.2]` | 1,130 | 273.8 | 935 | 9.86 | 213,042 | 218.4 | `c1b434971c44164c` |
+| `a16z/binary-jolt` WHIR | Hash | 135,631 | 135,631 | `2^18` | 114.5 `[109.4..119.9]` | 2,236 | 127.3 | 2,011 | 1.33 | 255,152 | 296.6 | `0e6f114f29525f17` |
+
+### 3.3 `N = 64` Balanced Orders (`T = 32`)
+
+| Stack | Family | `guest_steps` | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) | `proof_sha256` (first 16 hex) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `a16z/jolt` Dory | Pairing | 46,630 | 110,074 | `2^17` | 1,324.6 `[1,318.9..1,344.6]` | 48 | 1,361.0 | 47 | 30.29 | 82,411 | 302.7 | `e4d46e388f87a75c` |
+| `a16z/jolt` Akita | Lattice | 46,630 | 110,074 | `2^17` | 656.0 `[644.3..664.7]` | 98 | 668.4 | 96 | 6.40 | 92,738 | 433.8 | `2ab2c40a51298e40` |
+| `nullstar` Akita, inline Keccak | Lattice | 46,630 | 96,726 | `2^17` | 1,022.9 `[936.9..1,054.1]` | 63 | 1,052.9 | 61 | 10.86 | 118,453 | 1,958.2 | `0af4e9c3983fce0d` |
+| `nullstar` Akita, `--checked-stores` | Lattice | 48,518 | 49,382 | `2^17` | 1,040.3 `[1,013.1..1,072.0]` | 62 | 1,074.4 | 60 | 10.11 | 120,890 | 1,950.8 | `fea3c5fb3046d095` |
+| `nullstar` WHIR, inline Keccak | Hash | 46,630 | 96,726 | `2^17` | 169.7 `[166.2..177.9]` | 377 | 198.1 | 323 | 8.70 | 201,435 | 153.0 | `4ad44a2877cb3548` |
+| `nullstar` WHIR, `--checked-stores` | Hash | 48,518 | 49,382 | `2^17` | 166.7 `[165.0..188.5]` | 384 | 200.6 | 319 | 9.72 | 204,002 | 132.1 | `49ef273413e208b7` |
+| `a16z/binary-jolt` WHIR | Hash | 46,671 | 46,671 | `2^16` | 81.4 `[79.8..88.1]` | 786 | 88.6 | 722 | 1.20 | 226,368 | 121.7 | `e2dcbce4085ee25f` |
+
+### 3.4 Akita Thread Scaling (`balanced-256`)
+
+`a16z/jolt` Akita, `clob_slab`:
+
+| Threads | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `T = 16` | 371,553 | `2^19` | 471.0 `[466.7..594.5]` | 544 | 489.5 | 523 | 6.22 | 93,840 | 481.6 |
+| `T = 24` | 371,553 | `2^19` | 690.0 `[688.7..695.8]` | 371 | 709.2 | 361 | 6.87 | 93,840 | 518.8 |
+| `T = 32` | 371,553 | `2^19` | 800.2 `[769.8..865.2]` | 320 | 821.1 | 312 | 8.17 | 93,840 | 554.2 |
+
+`nullstar` Akita, `clob_slab_keccak_advice` with `--checked-stores`:
+
+| Threads | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `T = 16` | 147,301 | `2^18` | 680.1 `[656.7..686.8]` | 376 | 723.1 | 354 | 9.86 | 122,138 | 1,932.2 |
+| `T = 24` | 147,301 | `2^18` | 835.1 `[821.8..881.0]` | 307 | 880.9 | 291 | 10.40 | 122,138 | 1,967.2 |
+| `T = 32` | 147,301 | `2^18` | 1,025.6 `[1,019.2..1,107.8]` | 250 | 1,072.9 | 239 | 10.73 | 122,138 | 2,017.3 |
+
+Of these three thread counts, 16 is the fastest for both. `a16z/jolt` Akita is `46.5%` slower at `T = 24` and `69.9%` slower at `T = 32`; `nullstar` Akita is `22.8%` and `50.8%` slower. The binary-field WHIR provers behave the same way in §7, and Dory does not. Contention with other work on the host may account for part of the slowdown at `T = 32`, as described above. The cause was not investigated, and thread counts below 16 were not measured.
+
+### 3.5 `a16z/jolt` Akita: Inline Hash Comparison (`balanced-256`, `T = 32`)
+
+| Inline hash | `active_rows` | `padded_rows` | `prove_ms` med `[min..max]` | Prove-only orders/s | End-to-end ms | End-to-end orders/s | `verify_ms` | `proof_bytes` | Peak RSS (MiB) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Keccak-256 | 371,553 | `2^19` | 880.6 `[746.2..902.2]` | 291 | 901.0 | 284 | 8.20 | 93,840 | 560.4 |
+| SHA-256 | 431,349 | `2^19` | 870.4 `[860.8..883.1]` | 294 | 893.1 | 287 | 8.41 | 93,892 | 590.0 |
+| BLAKE3 | 295,373 | `2^19` | 759.1 `[719.7..759.7]` | 337 | 780.2 | 328 | 8.31 | 93,800 | 543.3 |
+
+All three pad to `2^19`, so only the active rows differ. BLAKE3 has the lowest median, `1.16×` ahead of Keccak-256, but the two ranges overlap. SHA-256 and Keccak-256 cannot be told apart here, although SHA-256 has `16.1%` more active rows.
+
+### 3.6 Determinism & Tamper Controls
+
+- **Determinism.** The 155 processes cover 23 distinct statements (guest, batch and backend), and each statement has exactly one `proof_sha256`. That includes both Akita stacks at every thread count measured: nothing in these proofs depends on fresh randomness or on the number of threads.
+- **`a16z/jolt` Akita** (`clob_slab`, `balanced-64`): the verifier rejected all 5 CLOB tamper controls and one more on a decoded proof claim, then accepted the honest proof again. The four statement controls (state root, fill digest, order sequence, panic flag) failed with `ProofOfWorkRejected` at `Stage1Tau`, the flipped proof byte with `FinalOpeningVerificationFailed`, and the changed claim with `StageClaimOutputMismatch`.
+- **`nullstar` Akita** (`clob_slab_keccak_advice`, `balanced-64`, `--checked-stores`): all 5 controls were rejected, the honest proof was accepted again, and the public `e2e::verify` refused the proof with `kind 1 is not admitted`.
+- **What campaign C did not repeat.** It ran the controls only for these two new stacks. Those of `a16z/jolt` Dory, `nullstar` WHIR and `binary-jolt` come from campaigns A and B, on earlier guest ELFs (§8.1). The controls of `nullstar` Akita with inline Keccak passed in a local run whose row is not in `campaign-c-negatives.jsonl`.
+
+The statement controls stop at the first proof-of-work check, because the changed statement changes the transcript. They show that the statement is bound, not that the later checks would catch it; see [Verifier Tamper-Rejection Sanity Checks](ARCHITECTURE.md#5-verifier-tamper-rejection-sanity-checks--model-checks).
+
+### 3.7 `nullstar` Akita: Key Derivation
+
+Before its first proof, `nullstar` plans the Akita schedule for the trace size. At the pinned commit that is by far the longest step:
+
+| `n` | 17 | 18 | 19 | 20 | 21 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Key derivation with planning (s) | 38.9 | 32.1 | 25.7 | 20.3 | 17.3 |
+
+These are single runs from the start of the campaign: five planners at once, 32 threads each, outside the idle gate. That contention did not inflate them: two later runs of one planner alone took 39.7 s at `n = 17` and 17.6 s at `n = 21`, within 3% of the table (they are not in the raw logs). Without the cache described next, a process plans twice, once for the prover key and once for the verifier key, which took 79.0 s and 34.8 s in those two runs. The plan depends only on the trace size, so the scripts keep it in upstream's `BINARY_SOURCE_CATALOG_CACHE`. Every measured process read it from there, and median preprocessing took 140–204 ms. Proofs are byte-identical either way. Peak RSS is about 2 GiB at every size (1,958 MiB at `N = 64`, where WHIR needs 153 MiB), so most of it does not depend on the trace.
+
+### 3.8 Reconciliation With Campaigns A and B (`N = 1,024`, `prove_ms`)
+
+Campaign B's main table (§4.3) used 16 threads and campaign C's first headline used 32, so their figures differ for reasons that have nothing to do with the guest ELFs. At equal thread counts:
+
+| Stack | `T = 16`: B | `T = 16`: C | Change | `T = 32`: A/B | `T = 32`: C | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `a16z/jolt` Dory | 4,910.9 | 4,806.8 | `-2.1%` | 4,509.1 | 4,206.4 | `-6.7%` |
+| `a16z/jolt` Akita | — | 938.6 | — | — | 1,190.4 | — |
+| `nullstar` Akita, inline Keccak | — | 1,057.3 | — | — | 1,476.7 | — |
+| `nullstar` Akita, `--checked-stores` | — | 957.6 | — | — | 1,411.4 | — |
+| `nullstar` WHIR, inline Keccak | 465.5 | 365.7 | `-21.4%` | 677.3 | 500.7 | `-26.1%` |
+| `nullstar` WHIR, `--checked-stores` | 309.6 | 252.6 | `-18.4%` | — | 369.1 | — |
+| `a16z/binary-jolt` WHIR | 103.5 | 96.3 | `-7.0%` | 145.0 | 136.7 | `-5.7%` |
+
+The `T = 16` column of campaign B is §4.3. The `T = 32` column is the sweep of §7: campaign B for `a16z/jolt` Dory and `binary-jolt`, campaign A for `nullstar`. A dash means that the stack was not measured there.
+
+- **`binary-jolt`: `103.5 ms` in campaign B and `136.7 ms` in campaign C is the step from 16 to 32 threads**, not a regression. At equal thread counts campaign C is the faster one both times: `5.7%` below campaign B's `145.0 ms` at `T = 32`, and `96.3 ms` against `103.5 ms` at `T = 16`.
+- **End-to-end figures also differ in definition.** Campaign C adds `verify_ms`, which §4.4 leaves out. For `binary-jolt` that is `1.54 ms` on top of campaign B's `119.2 ms`; for Dory it is `36.69 ms` on top of `4,946.8 ms`.
+- **The rest is ELFs and host conditions**, which these campaigns cannot separate: the current ELFs execute fewer guest steps (§2.2), and only campaign C gated on host load.
+
+---
+
+## 4. Campaign B: 3-Prover Stack Comparison (Keccak-256, `RAYON_NUM_THREADS=16`)
+
+This is the earlier comparison on pre-strip guest ELFs at `T = 16`. For the current ELFs and both lattice backends see §3; §3.8 reconciles the two.
 
 All rows per order count execute the identical `clob-core::execute_batch_slab` logic on deterministic `balanced` synthetic batches and emit bit-for-bit identical 96-byte `BatchOutput` commitments verified against `clob-ref` and `sha3::Keccak256`. Every row has `mul = 0`, `div_rem = 0`, and `ell = 0`. The rows compare whole stacks: guest binary, input ABI, Keccak mechanism, commitment parameters and prover all change together.
 
@@ -109,7 +291,7 @@ All rows per order count execute the identical `clob-core::execute_batch_slab` l
 | Commitment and code rate | Dory, no code rate | WHIR, rate 1/4 | WHIR, rate 1/4 | WHIR, rate 1/2 |
 | Padded bucket (occupancy) | `2^21` (71.0%) | `2^21` (62.6%) | `2^20` (56.4%) | `2^19` (94.8%) |
 
-- **Padding margin.** `binary-jolt` at `N = 1,024` has only `5.2%` headroom below `2^19`; with the step count of `clob_slab` it would pad to `2^20`. On `nullstar`, crossing one boundary costs `+35.1%` prove time (§5.1). In the matched `2^18` bucket at `N = 256`, the prove-only gap between `binary-jolt` and `nullstar --checked-stores` is `2.23×`, against `3.0×` at `N = 1,024`.
+- **Padding margin.** `binary-jolt` at `N = 1,024` has only `5.2%` headroom below `2^19`; with the step count of `clob_slab` it would pad to `2^20`. On `nullstar`, crossing one boundary costs `+35.1%` prove time (§6.1). In the matched `2^18` bucket at `N = 256`, the prove-only gap between `binary-jolt` and `nullstar --checked-stores` is `2.23×`, against `3.0×` at `N = 1,024`.
 - **Code rate.** Rate 1/2 commits to a shorter codeword than rate 1/4, which moves work from the prover to the proof: `binary-jolt` proofs are larger than `nullstar`'s at a smaller trace.
 - **Guest steps.** Most of the `9.6%` step gap was bounds checking in order decoding, not the input path: between the current ELFs (§2.2) it is `1.4%` (`497,273` vs. `490,502`).
 
@@ -123,7 +305,7 @@ xychart-beta
     bar [207, 1844, 2541, 8593]
 ```
 
-### 3.1 `N = 64` Balanced Orders (`16` Keccak-f Permutations)
+### 4.1 `N = 64` Balanced Orders (`16` Keccak-f Permutations)
 
 | Prover & Hash Path | `guest_steps` | `active_rows` | `padded_rows` (`2^n`) | `n` | `preprocess_ms` | `prove_ms` med `[min..max]` | `verify_ms` | `proof_bytes` | `peak_rss_bytes` | `proof_sha256` (first 16 hex) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
@@ -132,7 +314,7 @@ xychart-beta
 | `nullstar` WHIR (`--checked-stores`) | 51,825 | 52,689 | 131,072 | 17 | 6.7 | 105.3 `[104.4..120.4]` | 8.86 | 203,426 | **120,750,080** | `d341ad267988ebe1` |
 | `a16z/binary-jolt` WHIR (`rv64i_xkeccak`) | **47,062** | **47,062** | **65,536** | **16** | **1.2** | **59.8** `[58.4..61.0]` | **1.24** | 227,616 | 122,208,256 | `5eecb8214ce16a5d` |
 
-### 3.2 `N = 256` Balanced Orders (`60` Keccak-f Permutations)
+### 4.2 `N = 256` Balanced Orders (`60` Keccak-f Permutations)
 
 | Prover & Hash Path | `guest_steps` | `active_rows` | `padded_rows` (`2^n`) | `n` | `preprocess_ms` | `prove_ms` med `[min..max]` | `verify_ms` | `proof_bytes` | `peak_rss_bytes` | `proof_sha256` (first 16 hex) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
@@ -141,7 +323,7 @@ xychart-beta
 | `nullstar` WHIR (`--checked-stores`) | 157,143 | 160,383 | 262,144 | 18 | 6.7 | 169.8 `[148.4..179.3]` | 8.99 | 212,083 | **199,573,504** | `81a9e6b90310b164` |
 | `a16z/binary-jolt` WHIR (`rv64i_xkeccak`) | **137,179** | **137,179** | **262,144** | **18** | **1.2** | **76.1** `[73.5..79.0]` | **1.43** | 255,760 | 227,426,304 | `fbd72b61e1517fa6` |
 
-### 3.3 `N = 1,024` Balanced Orders (`244` Keccak-f Permutations)
+### 4.3 `N = 1,024` Balanced Orders (`244` Keccak-f Permutations)
 
 | Prover & Hash Path | `guest_steps` | `active_rows` | `padded_rows` (`2^n`) | `n` | `preprocess_ms` | `prove_ms` med `[min..max]` | Prove-only orders/s | `verify_ms` | `proof_bytes` | `peak_rss_bytes` | `proof_sha256` (first 16 hex) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |
@@ -152,7 +334,7 @@ xychart-beta
 
 > **`binary-jolt` `N = 8` (`3` Keccak-f calls):** `guest_steps = 20,247`, `padded_rows = 32,768` (`n = 15`), `preprocess_ms = 1.1 ms`, `prove_ms = 45.1 ms [43.7..49.5]`, `verify_ms = 1.11 ms`, `proof_bytes = 212,752 B`, `peak_rss_bytes = 78,266,368 B` (`74.6 MiB`), `proof_sha256 = a14ed02216a151fa...`.
 
-### 3.4 End-to-End Boundary Breakdown (`N = 1,024`, `T = 16`)
+### 4.4 End-to-End Boundary Breakdown (`N = 1,024`, `T = 16`)
 
 `prove_ms` does not cover the same work in every runner, so prove-only throughput flatters the stacks that build their witness beforehand. This table adds up every per-batch stage; one-time preprocessing is excluded.
 
@@ -171,11 +353,11 @@ xychart-beta
 
 ---
 
-## 4. Hash-Family & Dedicated Keccak Advice Comparison
+## 5. Hash-Family & Dedicated Keccak Advice Comparison
 
 Inline hash paths (`keccak256_inline`, `sha256_inline`, `blake3_inline`) and dedicated advice paths (`keccak256_checked`, `keccak256_gkr_checked`) are separated below. All guests run at `w_f = 14`, `L = 17`, `ell = 0`, `mul = 0`, `div_rem = 0`, `RAYON_NUM_THREADS=16`, paired alternating (`1` warmup + `5` measured fresh processes).
 
-### 4.1 `LayerZero-Labs/nullstar@dc9b4942` (WHIR Quarter, Full Mode)
+### 5.1 `LayerZero-Labs/nullstar@dc9b4942` (WHIR Quarter, Full Mode)
 
 | Workload | Hash Path (Inline vs. Dedicated Advice) | `guest_steps` | `active_rows` | `padded_rows` (`2^n`) | `n` | Keccak Calls (`pad`) | `prove_ms` med `[min..max]` | `verify_ms` | `proof_bytes` (`k_lane`) | `peak_rss` (MiB) | `proof_sha256` (first 16 hex) |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- | ---: | --- | ---: | --- |
@@ -195,7 +377,7 @@ Inline hash paths (`keccak256_inline`, `sha256_inline`, `blake3_inline`) and ded
 | `balanced-1024` | `keccak256_checked` (dedicated advice) | 578,424 | **591,600** | **1,048,576** | **20** | 244 (256) | 309.6 `[290.1..319.9]` | 9.89 | 245,654 (2,540) | **541.4** | `5bc8b56592e13516` |
 | `balanced-1024` | `keccak256_gkr_checked` (dedicated advice) | 578,424 | **591,600** | **1,048,576** | **20** | 244 (512) | **308.2** `[297.2..328.7]` | 9.44 | 276,866 (33,818) | 547.5 | `74d5783598f3220e` |
 
-### 4.2 `a16z/jolt@708e6a05` Prime-Field CPU (Dory BN254, Full Mode, `T=16`)
+### 5.2 `a16z/jolt@708e6a05` Prime-Field CPU (Dory BN254, Full Mode, `T=16`)
 
 | Workload | Inline Hash Path | `active_rows` | `padded_rows` (`2^n`) | `n` | `preprocess_ms` | `prove_ms` med `[min..max]` | `verify_ms` | `proof_bytes` | `peak_rss` (MiB) | `proof_sha256` (first 16 hex) |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
@@ -228,11 +410,11 @@ Three different numbers describe the cost of one Keccak-f call, and they are not
 
 ---
 
-## 5. CLOB Microarchitecture & Prover Ablations (`nullstar`)
+## 6. CLOB Microarchitecture & Prover Ablations (`nullstar`)
 
 All ablations in this section use `LayerZero-Labs/nullstar@dc9b4942`, Jolt inline Keccak-256 (`KECCAK256_ABSORB_PERMUTE_INLINE`), `RAYON_NUM_THREADS=16`, WHIR quarter (`full` mode unless stated), and paired alternating fresh OS processes (`1` warmup + `5` measured). All rows come from campaign A (§2.3).
 
-### 5.1 Order-Count Scaling (`N ∈ {8, 64, 256, 1024}`) & Bisected `2^17 -> 2^18` Padding Cliff
+### 6.1 Order-Count Scaling (`N ∈ {8, 64, 256, 1024}`) & Bisected `2^17 -> 2^18` Padding Cliff
 
 Declared input capacity: `max_input_size = 65,536 B`. Wire framing: `64 B` header + `32 B × N` orders (`raw_bytes`), plus `2–3 B` Postcard `&[u8]` varint length prefix (`input_bin_bytes`, max `32,835 B <= 65,536 B`).
 
@@ -261,7 +443,7 @@ Trace monotonicity across the bisected `2^17 -> 2^18` padding cliff (`N = 84..87
 | `N = 86 (n=18)` | 62,610 | 131,492 | 262,144 | 18 | 133.7 `[128.9..134.3]` | 7.87 | 209,672 | 205,570,048 | `9352b6176d881989` |
 | **Cliff Delta** | `+0.93%` | `+0.44%` | **`2.00×`** | `+1` | **`+35.1%`** | `+3.1%` | `+8,718 B` | **`+46.9%`** | `6/6` deterministic |
 
-### 5.2 Flat Bounded Slab (`clob_slab`) vs. `BTreeMap` (`clob_btreemap`)
+### 6.2 Flat Bounded Slab (`clob_slab`) vs. `BTreeMap` (`clob_btreemap`)
 
 Bit-for-bit identical `BatchOutput` on identical order flow (`ell = 0, mul = 0, div_rem = 0`):
 
@@ -282,7 +464,7 @@ Bit-for-bit identical `BatchOutput` on identical order flow (`ell = 0, mul = 0, 
 
 > **Power-of-two bucket masking:** On `balanced-1024`, inline Keccak adds a shared floor of `244 × 3,131 = 763,964` rows, so both backends land inside `n = 21` (`1.21×` wall delta despite `2.33×` fewer guest instructions). Whenever `BTreeMap` crosses a `2^n` boundary (`resting-1024`, `sweeping-256`, `sweeping-1024`), flat-slab cuts padded rows `2.00×`, peak RSS `1.68×–2.02×`, and proving time `1.31×–1.47×`.
 
-### 5.3 `mul = 0` (`ell = 0`) vs. Widening `u128` Fee `MUL` (`ell > 0, div_rem = 0`)
+### 6.3 `mul = 0` (`ell = 0`) vs. Widening `u128` Fee `MUL` (`ell > 0, div_rem = 0`)
 
 Enabling `feature = "fee-mul"` computes `(u128(qty) * u128(price) * u128(fee_bps)) >> 14` (`MUL`/`MULHU` pairs, zero `DIV`/`REM`), activating `nullstar`'s single M table (`ell = 8`) and, at `N = 1,024`, design-C `MUL`/`MULHU` pair table (`lp = 12`):
 
@@ -297,7 +479,7 @@ Enabling `feature = "fee-mul"` computes `(u128(qty) * u128(price) * u128(fee_bps
 
 > **BitZ M-lane grinding sensitivity:** Beyond deterministic structural overhead (`+26.6–41.6 KiB` proof bytes, i.e. `+27,253 B` to `+42,606 B`, `+17%–25%` verify time), activating `ell > 0` adds a statement-seeded BitZ PoW grinding stage with high geometric variance across statement digests. Across three measured `clob_slab_feemul` ELF digests at `balanced-64 (n = 17)`, proving time spanned **`183.2 ms` (`1.25×`), `266.2 ms` (`2.59×`), and `554.1 ms` (`5.06×`)**, and `1.09×–1.95×` at `N = 1,024`. The published log contains the first of the three; the other two come from earlier builds whose raw rows are not published. Keeping the default core at `mul = 0, div_rem = 0, ell = 0` eliminates both the fixed proof/verify overhead and the grinding tail.
 
-### 5.4 Batch vs. Per-Order Keccak-256 Commitment (Jolt Inline)
+### 6.4 Batch vs. Per-Order Keccak-256 Commitment (Jolt Inline)
 
 | Workload | Commitment | `guest_steps` | `active_rows` | `padded_rows` | `n` | `prove_ms` med `[min..max]` | `verify_ms` | `proof_bytes` | `peak_rss_bytes` | `proof_sha256` (first 16 hex) |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
@@ -311,7 +493,7 @@ Enabling `feature = "fee-mul"` computes `(u128(qty) * u128(price) * u128(fee_bps
 | `balanced-1024` | `perorder_commit` | 1,318,217 | 5,288,325 | 8,388,608 | 23 | 1,301.4 `[1137.1..1474.9]` | 10.05 | 285,310 | 3,974,856,704 | `e1a4ce3883236939` |
 | **Ratio (`perorder/batch`)** | | **`2.40×`** | **`4.03×`** | **`4.00×`** | `+2` | **`2.77×`** | `1.02×` | `+32,424 B` | **`3.68×`** | |
 
-### 5.5 PCS Backend Comparison (`whir-quarter`, `whir-per-role`, `flock`) & Upstream `corpus` Parity
+### 6.5 PCS Backend Comparison (`whir-quarter`, `whir-per-role`, `flock`) & Upstream `corpus` Parity
 
 | Mode & Workload | PCS Backend | `guest_steps` | `active_rows` | `padded_rows` | `n` | `prove_ms` med `[min..max]` | `verify_ms` | `proof_bytes` | `peak_rss_bytes` | `proof_sha256` (first 16 hex) |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
@@ -324,13 +506,15 @@ Enabling `feature = "fee-mul"` computes `(u128(qty) * u128(price) * u128(fee_bps
 | Committed+`C_T` `balanced-64` | `flock` | 50,652 | 103,879 | 131,072 | 17 | 374.7 `[333.9..460.2]` | 12.36 | 636,710 (`+67.5%` vs. per-role) | 156,237,824 | `8521dbcb9297da03` |
 
 - **Upstream `nullstar` `corpus` cross-check (`i1-corpus/v4`, `CORPUS_NEG=v`):**
-  - These two runs use upstream's own driver and are not part of the 422 logged processes.
+  - These two runs use upstream's own driver and are not part of the logged processes.
   - `clob_slab` (`balanced-64`, `full`, 1 slot): `verdict = "proved"`, `49,937` steps, `200,345 B`, `narg_sha256 = bb222e52aff495e3d74fed996f18522a62c6779d039cc9d4e8e555802ad3f23b` (bit-for-bit identical to `nullstar-runner`), all built-in negatives rejected.
   - `clob_trusted` (`balanced-64-trusted`, 2 slots: trace + 64 B `C_T`): `verdict = "proved"`, `50,652` steps, `333,179 B`, `narg_sha256 = 31cc4a0a7404653feee17f692539b4220ca5caccd83a52f018ab4c2f0a36da77`, all 3 `C_T` tamper checks rejected.
 
 ---
 
-## 6. 3-Way M3 Ultra Heterogeneous Thread Scaling (`24P + 8E` Cores)
+## 7. 3-Way M3 Ultra Heterogeneous Thread Scaling (`24P + 8E` Cores)
+
+Campaigns A and B, on earlier guest ELFs. §3.4 has the same sweep for both Akita stacks, and §3.8 sets these medians against campaign C. Of the `T = 32` medians below, the `nullstar` WHIR one at `balanced-1024` (`677.3 ms`, campaign A) differs most: campaign C measured `500.7 ms` for the same condition, 26% lower, on the current ELF and with a gate on host load.
 
 Alternating fresh processes across `RAYON_NUM_THREADS ∈ {16, 24, 32}` (`1` warmup + `5` measured for `nullstar` and `binary-jolt`; `1` warmup + `3` measured for `jolt` Dory). Every prover produced bit-for-bit identical `proof_sha256` across all thread counts.
 
@@ -347,21 +531,21 @@ Both binary-field WHIR provers are fastest at `T = 16` and `42%–79%` slower on
 
 ---
 
-## 7. Verifier Tamper-Rejection Sanity Checks & Related Work
+## 8. Verifier Tamper-Rejection Sanity Checks & Related Work
 
-### 7.1 Determinism & Tamper Rejection
+### 8.1 Determinism & Tamper Rejection
 
-- **Determinism:** **422/422** fresh processes (`198` cross-prover/hash runs + `224` microarchitecture/PCS runs, 73 conditions) produced bit-for-bit identical `proof_sha256` per condition (`max_unique_sha = 1`), including across thread counts `{16, 24, 32}` and between `nullstar-runner` and upstream `corpus`.
-- **Tamper rejection:** every verifier rejected all 5 CLOB tamper controls (`mutated_state_root`, `mutated_fill_digest`, `mutated_order_seq`, `corrupted_proof_byte`, `flipped_panic_flag`) and accepted the honest proof again afterwards: `nullstar` on all 5 hash paths, plus the committed `C_T` tamper and the public `verify` refusal; `a16z/jolt` on all 3 inline hash paths; `a16z/binary-jolt` at `N ∈ {64, 256, 1024}`.
+- **Determinism (campaigns A and B; §3.6 covers campaign C):** **422/422** fresh processes (`198` cross-prover/hash runs + `224` microarchitecture/PCS runs, 73 conditions) produced bit-for-bit identical `proof_sha256` per condition (`max_unique_sha = 1`), including across thread counts `{16, 24, 32}` and between `nullstar-runner` and upstream `corpus`.
+- **Tamper rejection (campaigns A and B):** every verifier rejected all 5 CLOB tamper controls (`mutated_state_root`, `mutated_fill_digest`, `mutated_order_seq`, `corrupted_proof_byte`, `flipped_panic_flag`) and accepted the honest proof again afterwards: `nullstar` on all 5 hash paths, plus the committed `C_T` tamper and the public `verify` refusal; `a16z/jolt` on all 3 inline hash paths; `a16z/binary-jolt` at `N ∈ {64, 256, 1024}`.
 - **What this shows:** the verifiers bind the public inputs, outputs and panic flag, and reject a proof with one flipped bit. It is not evidence about soundness error; see [Security & Assumption Classes](#security--assumption-classes).
 
-### 7.2 Related Work
+### 8.2 Related Work
 
 [`SkymanOne/zk-orderbook`](https://github.com/SkymanOne/zk-orderbook) also proves order matching in a zkVM and publishes per-order figures for RISC Zero. Its numbers cannot be compared with the ones here. It runs a different order schema on a `std` guest with heap allocation, on `rv32im` rather than RV64; its cost unit is RISC Zero cycles, which include paging and accelerator accounting, whereas this repository reports raw guest steps, active rows and padded rows separately; its proofs can be zero-knowledge, and these are not; and the hardware and proof systems differ. A meaningful comparison would need the same batch semantics implemented on both sides and end-to-end time measured on one host.
 
 ---
 
-## 8. Reproduction Commands
+## 9. Reproduction Commands
 
 The benchmark scripts need `jq` and the pinned toolchains. Each writes its raw JSONL to `bench-out/<prover>/logs/` in the format of [`benchmarks/data/`](../benchmarks/data), where the published logs and a `jq` one-liner for recomputing medians live.
 
@@ -374,20 +558,30 @@ The benchmark scripts need `jq` and the pinned toolchains. Each writes its raw J
 # Clone pinned a16z/jolt, LayerZero-Labs/nullstar, and a16z/binary-jolt into third_party/
 ./scripts/setup-provers.sh
 
-# Run the offline suite plus per-runner unit tests and clippy (-D warnings) across all 3 prover runners
+# Run the offline suite plus per-runner unit tests and clippy (-D warnings) across all 4 prover runners
 ./scripts/verify-all.sh --with-provers
 
 # Build the 8 RV64IMAC guests and the RV64I + Xkeccak guest
 ./scripts/build-guests.sh
 ./scripts/build-binary-jolt-guest.sh
 
-# LayerZero-Labs/nullstar: §3, §4.1, §5 and §6 rows (314 processes)
+# Campaign C (§3): all 5 stacks on the current ELFs at 16 and 32 threads, 155 processes. --min-idle
+# repeats any process that ran while other work loaded the host; raw rows go to bench-out/campaign-c/
+./scripts/run-campaign-c.sh --samples 3 --min-idle 70
+
+# a16z/jolt Akita on its own: order-count scaling, threads, hashes and tamper controls (37 processes)
+./scripts/run-jolt-akita-benchmarks.sh
+
+# LayerZero-Labs/nullstar on one commitment backend only (38 processes)
+./scripts/run-nullstar-benchmarks.sh --pcs akita
+
+# LayerZero-Labs/nullstar: §4, §5.1, §6 and §7 rows (314 processes)
 ./scripts/run-nullstar-benchmarks.sh
 
-# a16z/jolt Dory: §3, §4.2 and §6 rows (66 processes)
+# a16z/jolt Dory: §4, §5.2 and §7 rows (66 processes)
 ./scripts/run-jolt-benchmarks.sh
 
-# a16z/binary-jolt: §3 and §6 rows (42 processes)
+# a16z/binary-jolt: §4 and §7 rows (42 processes)
 ./scripts/run-binary-jolt-benchmarks.sh
 ```
 

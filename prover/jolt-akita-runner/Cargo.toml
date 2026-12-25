@@ -1,0 +1,44 @@
+[workspace]
+
+[package]
+name = "jolt-akita-runner"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Fresh-process a16z/jolt@708e6a05 Akita (Module-SIS lattice) CPU prover, verifier, and negative-control harness for provable-clob"
+
+[dependencies]
+bincode = { version = "2", features = ["serde"] }
+common = { path = "../../third_party/jolt/common" }
+jolt-akita = { path = "../../third_party/jolt/crates/jolt-akita" }
+jolt-field = { path = "../../third_party/jolt/crates/jolt-field", features = ["solinas"] }
+jolt-host = { path = "../../third_party/jolt/crates/jolt-host" }
+jolt-inlines-blake3 = { path = "../../third_party/jolt/jolt-inlines/blake3", features = ["host"] }
+jolt-inlines-keccak256 = { path = "../../third_party/jolt/jolt-inlines/keccak256", features = ["host"] }
+jolt-inlines-sha2 = { path = "../../third_party/jolt/jolt-inlines/sha2", features = ["host"] }
+jolt-program = { path = "../../third_party/jolt/crates/jolt-program" }
+jolt-prover = { path = "../../third_party/jolt/crates/jolt-prover", features = ["akita"] }
+jolt-transcript = { path = "../../third_party/jolt/crates/jolt-transcript", features = ["solinas"] }
+jolt-verifier = { path = "../../third_party/jolt/crates/jolt-verifier", features = ["akita"] }
+jolt-witness = { path = "../../third_party/jolt/crates/jolt-witness" }
+libc = "0.2"
+rayon = "1.12"
+serde_json = "1"
+sha2 = "0.10"
+tracer = { path = "../../third_party/jolt/tracer" }
+
+[profile.release]
+debug = 0
+lto = "thin"
+codegen-units = 16
+
+[patch.crates-io]
+ark-bn254 = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+ark-ff = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+ark-ec = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+ark-serialize = { git = "https://github.com/a16z/arkworks-algebra", branch = "dev/twist-shout" }
+
+[patch."https://github.com/a16z/jolt"]
+jolt-field = { path = "../../third_party/jolt/crates/jolt-field" }
+jolt-poly = { path = "../../third_party/jolt/crates/jolt-poly" }
+jolt-transcript = { path = "../../third_party/jolt/crates/jolt-transcript" }

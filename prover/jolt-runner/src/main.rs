@@ -290,7 +290,9 @@ fn run(cli: &Cli) -> Result<Value, String> {
             .build_jolt_program()
             .map_err(|e| format!("build_jolt_program: {e}"))?,
     );
-    let program_size = jolt_program.program_end - common::constants::RAM_START_ADDRESS;
+    let program_size = jolt_program
+        .program_end
+        .saturating_sub(common::constants::RAM_START_ADDRESS);
     let trace_mem_config = MemoryConfig {
         program_size: Some(program_size),
         ..mem_config
@@ -392,6 +394,13 @@ fn run(cli: &Cli) -> Result<Value, String> {
     if cli.run_negatives {
         let mut rows: Vec<Value> = Vec::new();
         let mut all_ok = true;
+
+        if public_io.outputs.len() < EXPECTED_OUTPUT_BYTES {
+            return Err(format!(
+                "cannot run tamper controls on {} output bytes, need {EXPECTED_OUTPUT_BYTES}",
+                public_io.outputs.len()
+            ));
+        }
 
         // (1) mutated_state_root
         let mut io_root = public_io.clone();

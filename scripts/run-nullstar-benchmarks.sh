@@ -5,8 +5,46 @@
 # LayerZero-Labs/nullstar is an experimental research prototype and is NOT zero-knowledge.
 #
 # Usage:
-#   ./scripts/run-nullstar-benchmarks.sh [output-dir]   (default: bench-out/nullstar)
+#   ./scripts/run-nullstar-benchmarks.sh [--pcs BACKEND] [output-dir]   (default: bench-out/nullstar)
+#
+#   --pcs BACKEND   Skip the full suite and only sweep N in {64, 256, 1024} on one commitment
+#                   backend (whir-quarter, whir-per-role, flock, or akita), with inline Keccak and
+#                   with --keccak-module checked-stores, followed by the tamper controls.
 set -euo pipefail
+
+usage() {
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+ONLY_PCS=""
+OUT_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --pcs)
+      case "${2:-}" in
+        whir-quarter|whir-per-role|flock|akita) ONLY_PCS="$2" ;;
+        *)
+          echo "error: --pcs expects whir-quarter, whir-per-role, flock, or akita, got '${2:-}'" >&2
+          exit 2
+          ;;
+      esac
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      OUT_DIR="$1"
+      shift
+      ;;
+  esac
+done
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "error: jq is required to annotate raw benchmark rows" >&2
@@ -26,25 +64,23 @@ BASE_TARGET_DIR="$(abs_dir "${CARGO_TARGET_DIR:-$REPO_ROOT/target}")"
 CLOB_CLI="$BASE_TARGET_DIR/release/clob-cli"
 RUNNER="$BASE_TARGET_DIR/nullstar/release/nullstar-runner"
 GUESTS="$BASE_TARGET_DIR/guest-artifacts"
-OUT_ROOT="$(abs_dir "${1:-$REPO_ROOT/bench-out/nullstar}")"
+OUT_ROOT="$(abs_dir "${OUT_DIR:-$REPO_ROOT/bench-out/nullstar}")"
 FIX_DIR="$OUT_ROOT/fixtures"
 LOG_DIR="$OUT_ROOT/logs"
 RAW_JSONL="$LOG_DIR/nullstar_raw.jsonl"
 SCRATCH_ROOT="$OUT_ROOT/scratch"
 
-for guest in clob_slab clob_slab_feemul clob_slab_perorder clob_btreemap clob_trusted \
-  clob_slab_sha256 clob_slab_blake3 clob_slab_keccak_advice; do
-  if [ ! -f "$GUESTS/$guest/program.elf" ]; then
-    echo "error: missing guest ELF $GUESTS/$guest/program.elf (run ./scripts/build-guests.sh)" >&2
-    exit 1
-  fi
-done
+"$REPO_ROOT/scripts/check-guest-elfs.sh" "$GUESTS" clob_slab clob_slab_feemul clob_slab_perorder \
+  clob_btreemap clob_trusted clob_slab_sha256 clob_slab_blake3 clob_slab_keccak_advice
 if [ ! -d "$REPO_ROOT/third_party/nullstar" ]; then
   echo "error: missing third_party/nullstar (run ./scripts/setup-provers.sh nullstar)" >&2
   exit 1
 fi
 
-mkdir -p "$FIX_DIR" "$LOG_DIR" "$SCRATCH_ROOT"
+# Without this cache every --pcs akita process plans its schedule again, for up to 40 s.
+export BINARY_SOURCE_CATALOG_CACHE="$OUT_ROOT/akita-catalogs"
+unset MAGNETAR_AKITA_SETUP_DIR
+mkdir -p "$FIX_DIR" "$LOG_DIR" "$SCRATCH_ROOT" "$BINARY_SOURCE_CATALOG_CACHE"
 : > "$RAW_JSONL"
 
 echo "==> Building clob-cli and nullstar-runner..." >&2
@@ -112,7 +148,8 @@ run_one() {
     "$@")"
   rm -rf "$scratch"
 
-  echo "$json" | jq -c \
+  # The Akita backend also prints planner diagnostics to stdout; the result row is the last line.
+  tail -n 1 <<< "$json" | jq -c \
     --arg exp "$exp_id" \
     --arg cond "$cond" \
     --arg iter "$iter_tag" \
@@ -133,6 +170,25 @@ run_alternating_pair() {
     run_one "$exp_id" "$label_b" "$iter" "$threads_b" "$pcs_b" "$mode_b" "$guest_b" "$fx_b" "$expf_b"
   done
 }
+
+if [[ -n "$ONLY_PCS" ]]; then
+  for n in 64 256 1024; do
+    echo "==> [pcs_${ONLY_PCS}_N${n}] warmup + 5 alternating fresh processes per Keccak path" >&2
+    for iter in warmup rep1 rep2 rep3 rep4 rep5; do
+      run_one "pcs_${ONLY_PCS}_N${n}" keccak256_inline "$iter" 16 "$ONLY_PCS" full clob_slab \
+        "balanced-${n}" expected_output.bin
+      run_one "pcs_${ONLY_PCS}_N${n}" keccak256_checked "$iter" 16 "$ONLY_PCS" full \
+        clob_slab_keccak_advice "balanced-${n}" expected_output.bin --keccak-module checked-stores
+    done
+  done
+  run_one "negatives_${ONLY_PCS}" keccak256_inline check 16 "$ONLY_PCS" full clob_slab \
+    balanced-64 expected_output.bin --check-public-refusal --run-negatives
+  run_one "negatives_${ONLY_PCS}" keccak256_checked check 16 "$ONLY_PCS" full \
+    clob_slab_keccak_advice balanced-64 expected_output.bin --keccak-module checked-stores \
+    --check-public-refusal --run-negatives
+  echo "==> Done! Raw JSONL written to $RAW_JSONL ($(wc -l < "$RAW_JSONL" | tr -d ' ') rows)" >&2
+  exit 0
+fi
 
 # Block 1: Order-count scaling sweep N in {8, 64, 256, 1024} (balanced, clob_slab, WHIR quarter, T=16)
 echo "==> [scaling_balanced] N in {8, 64, 256, 1024} (1 warmup + 5 measured fresh processes each)" >&2

@@ -30,10 +30,7 @@ FIX_DIR="$OUT_ROOT/fixtures"
 LOG_DIR="$OUT_ROOT/logs"
 RAW_JSONL="$LOG_DIR/binary_jolt_raw.jsonl"
 
-if [ ! -f "$GUEST/program.elf" ]; then
-  echo "error: missing guest ELF $GUEST/program.elf (run ./scripts/build-binary-jolt-guest.sh)" >&2
-  exit 1
-fi
+"$REPO_ROOT/scripts/check-guest-elfs.sh" "$BASE_TARGET_DIR/guest-artifacts" clob_slab_bj
 if [ ! -d "$REPO_ROOT/third_party/binary-jolt" ]; then
   echo "error: missing third_party/binary-jolt (run ./scripts/setup-provers.sh binary-jolt)" >&2
   exit 1

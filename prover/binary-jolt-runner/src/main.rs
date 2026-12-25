@@ -423,6 +423,13 @@ fn run(cli: &Cli) -> Result<Value, String> {
         let mut rows_out: Vec<Value> = Vec::new();
         let mut all_ok = true;
 
+        if statement.device.outputs.len() < EXPECTED_OUTPUT_BYTES {
+            return Err(format!(
+                "cannot run tamper controls on {} output bytes, need {EXPECTED_OUTPUT_BYTES}",
+                statement.device.outputs.len()
+            ));
+        }
+
         // (1) mutated_state_root
         let mut st_root = statement.clone();
         st_root.device.outputs[0] ^= 1;

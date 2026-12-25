@@ -10,6 +10,7 @@ exclude = [
     "guests/clob-binary-jolt-guest",
     "prover/nullstar-runner",
     "prover/jolt-runner",
+    "prover/jolt-akita-runner",
     "prover/binary-jolt-runner",
     "third_party",
 ]

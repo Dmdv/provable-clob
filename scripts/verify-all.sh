@@ -13,9 +13,9 @@
 #                   clippy, workspace tests, dual-build byte-for-byte guest ELF reproducibility
 #                   and parity with scripts/guest-elf-manifest.tsv). Cargo may still fetch
 #                   locked registry and git dependencies that are not cached yet.
-#   --with-provers  Also run unit tests and clippy (-D warnings) for all 3 prover runners
-#                   (jolt-runner, binary-jolt-runner, nullstar-runner) using pinned local
-#                   clones under third_party/. Fails closed if any clone is absent.
+#   --with-provers  Also run unit tests and clippy (-D warnings) for all 4 prover runners
+#                   (jolt-runner, jolt-akita-runner, binary-jolt-runner, nullstar-runner) using
+#                   pinned local clones under third_party/. Fails closed if any clone is absent.
 #   --skip-guests   Skip dual-build RV64IMAC / RV64I guest ELF reproducibility checks.
 #
 # Default (no --offline / --with-provers): runs all offline checks, and automatically runs
@@ -98,6 +98,7 @@ echo "==> [1/5] Checking Rust formatting (workspace + RV64IMAC & RV64I guests + 
   (cd guests/clob-binary-jolt-guest && RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo fmt -- --check)
   rustup run "$TOOLCHAIN" rustfmt --edition 2021 --check \
     prover/jolt-runner/src/main.rs \
+    prover/jolt-akita-runner/src/main.rs \
     prover/binary-jolt-runner/src/main.rs \
     prover/nullstar-runner/src/main.rs
 )
@@ -174,12 +175,19 @@ elif [[ "$PROVERS_AVAILABLE" -eq 1 ]]; then
 fi
 
 if [[ "$RUN_PROVERS" -eq 1 ]]; then
-  echo "==> [5/5] Running per-runner unit tests & Clippy (-D warnings) across all 3 prover runners"
+  echo "==> [5/5] Running per-runner unit tests & Clippy (-D warnings) across all 4 prover runners"
   (
     cd "$REPO_ROOT/prover/jolt-runner"
     CARGO_TARGET_DIR="$BASE_TARGET_DIR/jolt" RUSTFLAGS="-C target-cpu=native" \
       RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo test --release --locked -- --nocapture
     CARGO_TARGET_DIR="$BASE_TARGET_DIR/jolt" RUSTFLAGS="-C target-cpu=native" \
+      RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo clippy --release --locked --all-targets --no-deps -- -D warnings
+  )
+  (
+    cd "$REPO_ROOT/prover/jolt-akita-runner"
+    CARGO_TARGET_DIR="$BASE_TARGET_DIR/jolt-akita" RUSTFLAGS="-C target-cpu=native" \
+      RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo test --release --locked -- --nocapture
+    CARGO_TARGET_DIR="$BASE_TARGET_DIR/jolt-akita" RUSTFLAGS="-C target-cpu=native" \
       RUSTUP_TOOLCHAIN="$TOOLCHAIN" cargo clippy --release --locked --all-targets --no-deps -- -D warnings
   )
   (

@@ -30,12 +30,7 @@ FIX_DIR="$OUT_ROOT/fixtures"
 LOG_DIR="$OUT_ROOT/logs"
 RAW_JSONL="$LOG_DIR/jolt_raw.jsonl"
 
-for guest in clob_slab clob_slab_sha256 clob_slab_blake3; do
-  if [ ! -f "$GUESTS/$guest/program.elf" ]; then
-    echo "error: missing guest ELF $GUESTS/$guest/program.elf (run ./scripts/build-guests.sh)" >&2
-    exit 1
-  fi
-done
+"$REPO_ROOT/scripts/check-guest-elfs.sh" "$GUESTS" clob_slab clob_slab_sha256 clob_slab_blake3
 if [ ! -d "$REPO_ROOT/third_party/jolt" ]; then
   echo "error: missing third_party/jolt (run ./scripts/setup-provers.sh jolt)" >&2
   exit 1

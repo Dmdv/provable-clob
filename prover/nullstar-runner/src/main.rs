@@ -10,7 +10,7 @@
 
 use magnetar::pcs::flock::DefaultFlock;
 use magnetar::pcs::hash::{DefaultHash, PerRoleHash};
-use magnetar::pcs::{KeyEnv, Pcs, Precommitment};
+use magnetar::pcs::{Akita, KeyEnv, Pcs, Precommitment};
 use magnetar::subprotocols::bitz::Profile;
 use magnetar::subprotocols::mtable::NO_TABLE;
 use magnetar::zkvm::jolt_eei::image::Image;
@@ -47,6 +47,7 @@ enum PcsKind {
     WhirQuarter,
     WhirPerRole,
     Flock,
+    Akita,
 }
 
 impl PcsKind {
@@ -55,8 +56,9 @@ impl PcsKind {
             "whir" | "whir-quarter" => Ok(Self::WhirQuarter),
             "whir-per-role" => Ok(Self::WhirPerRole),
             "flock" => Ok(Self::Flock),
+            "akita" => Ok(Self::Akita),
             other => Err(format!(
-                "unknown --pcs {other}; expected whir-quarter, whir-per-role, or flock"
+                "unknown --pcs {other}; expected whir-quarter, whir-per-role, flock, or akita"
             )),
         }
     }
@@ -66,6 +68,7 @@ impl PcsKind {
             Self::WhirQuarter => "whir-quarter",
             Self::WhirPerRole => "whir-per-role",
             Self::Flock => "flock",
+            Self::Akita => "akita",
         }
     }
 }
@@ -796,6 +799,13 @@ fn run_with_backend<B: Pcs>(cli: &Cli) -> Result<Value, String> {
         let mut rows: Vec<Value> = Vec::new();
         let mut all_ok = true;
 
+        if parts.statement.outputs.len() < EXPECTED_OUTPUT_BYTES {
+            return Err(format!(
+                "cannot run tamper controls on {} output bytes, need {EXPECTED_OUTPUT_BYTES}",
+                parts.statement.outputs.len()
+            ));
+        }
+
         // (1) mutated_state_root: flip bit 0 of state_root (outputs[0]) with consistent RamPublic
         let mut st_root = parts.statement.clone();
         st_root.outputs[0] ^= 1;
@@ -1002,6 +1012,7 @@ fn main() {
         PcsKind::WhirQuarter => run_with_backend::<DefaultHash>(&cli),
         PcsKind::WhirPerRole => run_with_backend::<PerRoleHash>(&cli),
         PcsKind::Flock => run_with_backend::<DefaultFlock>(&cli),
+        PcsKind::Akita => run_with_backend::<Akita>(&cli),
     };
     match result {
         Ok(val) => {
@@ -1213,6 +1224,25 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         parse_cli(&args).err()
+    }
+
+    #[test]
+    fn pcs_names_round_trip_and_unknown_names_list_every_backend() {
+        for (name, kind) in [
+            ("whir-quarter", PcsKind::WhirQuarter),
+            ("whir-per-role", PcsKind::WhirPerRole),
+            ("flock", PcsKind::Flock),
+            ("akita", PcsKind::Akita),
+        ] {
+            assert_eq!(PcsKind::parse(name), Ok(kind));
+            assert_eq!(kind.as_str(), name);
+        }
+        assert_eq!(PcsKind::parse("whir"), Ok(PcsKind::WhirQuarter));
+
+        let error = PcsKind::parse("Akita").expect_err("names are case-sensitive");
+        for name in ["whir-quarter", "whir-per-role", "flock", "akita"] {
+            assert!(error.contains(name), "{error}");
+        }
     }
 
     #[test]
