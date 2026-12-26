@@ -6,6 +6,12 @@
 
 A bounded, deterministic `#![no_std]` Rust limit-order matching kernel and a reproducible cross-prover zkVM benchmark built around it. The benchmark measures proving latency, verification latency, proof size and peak RSS across **`a16z/jolt`**, **`LayerZero-Labs/nullstar`** and **`a16z/binary-jolt`**, and runs verifier tamper-rejection sanity checks on each (not a formal soundness evaluation). Together they cover five stacks and three families of polynomial commitments: pairing-based (Dory), lattice-based (Akita, on both `jolt` and `nullstar`) and hash-based (binary WHIR).
 
+<p align="center">
+  <a href="docs/BENCHMARKS.md">
+    <img src="docs/assets/provable-clob-v020-overview.png" alt="Provable CLOB v0.2.0 — 5-stack RISC-V zkVM benchmark overview: Pareto frontier, Campaign C medians, and LLVM/guest cost traps" width="100%" />
+  </a>
+</p>
+
 > [!WARNING]
 > **Research & Non-ZK Scope Note**
 > - `LayerZero-Labs/nullstar` and `a16z/binary-jolt` are experimental, unaudited research prototypes and are **NOT zero-knowledge**. `a16z/jolt` is built without its `zk` feature; upstream has that mode for the Dory backend, but it was not measured here. Its Akita backend has no zero-knowledge mode. Guest inputs, advice and memory contents are not hidden.
