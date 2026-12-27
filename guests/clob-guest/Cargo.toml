@@ -11,6 +11,7 @@ guest = []
 alloc = ["clob-core/alloc"]
 fee-mul = ["clob-core/fee-mul"]
 per-order-commit = ["clob-core/per-order-commit"]
+opt-size-cold = ["clob-core/opt-size-cold"]
 
 [dependencies]
 clob-core = { path = "../../crates/clob-core", default-features = false }
@@ -72,6 +73,18 @@ bench = false
 [[bin]]
 name = "clob_slab_keccak_advice"
 path = "src/bin/clob_slab_keccak_advice.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "clob_slab_warm"
+path = "src/bin/clob_slab_warm.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "clob_slab_warm_keccak_advice"
+path = "src/bin/clob_slab_warm_keccak_advice.rs"
 test = false
 bench = false
 

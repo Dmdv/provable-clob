@@ -7,12 +7,22 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "SDK-free pure RV64I + Xkeccak (Strict decode) guest for a16z/binary-jolt@dc577ca4"
 
+[features]
+default = []
+opt-size-cold = ["clob-core/opt-size-cold"]
+
 [dependencies]
 clob-core = { path = "../../crates/clob-core", default-features = false }
 
 [[bin]]
 name = "clob_slab_bj"
 path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "clob_slab_warm_bj"
+path = "src/bin/clob_slab_warm_bj.rs"
 test = false
 bench = false
 

@@ -8,7 +8,7 @@ A bounded, deterministic `#![no_std]` Rust limit-order matching kernel and a rep
 
 <p align="center">
   <a href="docs/BENCHMARKS.md">
-    <img src="docs/assets/provable-clob-v020-overview.png" alt="Provable CLOB v0.2.0 — 5-stack RISC-V zkVM benchmark overview: Pareto frontier, Campaign C medians, and LLVM/guest cost traps" width="100%" />
+    <img src="docs/assets/provable-clob-v030-overview.png" alt="Provable CLOB v0.3.0 — 5-stack RISC-V zkVM benchmark overview: cold vs. authenticated warm Pareto frontier, Campaign D medians, 2-batch chain, and Rust 1.101.0 Shout ROM results" width="100%" />
   </a>
 </p>
 
@@ -21,16 +21,21 @@ A bounded, deterministic `#![no_std]` Rust limit-order matching kernel and a rep
 
 ## Model & Scope
 
-**Each proof covers one self-contained batch that starts from an empty book.** `prev_state_root` (`[0x11; 32]` in every fixture) is a chaining tag mixed into the output digests, **not** an authenticated pre-state snapshot, and resting orders do not carry over to the next batch. Proving a persistent book is not modeled.
+**Each proof covers one batch, in one of two models:**
+
+- **Stateless** (`CLOB` input). The batch starts from an empty book, and `prev_state_root` is only a chaining tag mixed into the output digests. Campaigns A, B and C measure this model.
+- **Warm** (`CLBW` input, new in v0.3.0). The input also carries the canonical snapshot of the previous book. The guest rebuilds the book from it and panics unless the snapshot is well formed and hashes to `prev_state_root`, the previous batch's `state_root`. Resting orders carry over to the next batch, and a verifier links two proofs by comparing these two public values. It also has to insist on a warm guest for every batch after the first, because the stateless guests never open `prev_state_root`. Campaign D measures this model.
+
+A warm batch reloads and rehashes the whole book, so its extra cost grows with the number of resting orders. Proofs are not aggregated.
 
 | In scope | Not modeled |
 | --- | --- |
 | Resting limit orders and cancels, FIFO price-time priority, self-trade prevention | Market, IOC, FOK, post-only and modify orders |
 | One 256-tick price window and at most 1,024 resting orders; anything beyond is a counted reject | Unbounded price range or depth |
-| Hashed fills and a flat-hash book root | Accounts, balances, margin, settlement, order signatures, Merkle membership proofs |
+| Hashed fills, a flat-hash book root and an authenticated pre-state snapshot | Accounts, balances, margin, settlement, order signatures, Merkle membership proofs |
 | `fee_bps` as a fraction of `16,384` (`>> 14`, not decimal basis points), charged only with `feature = "fee-mul"` and otherwise ignored (every fee is `0`) | Fee tiers, maker/taker schedules |
 
-`total_fee` accumulates with saturating `u64` addition, and `reject_count` also counts makers removed by `CancelResting`. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#scope-stateless-single-batch-model--non-goals) for the full list.
+`total_fee` accumulates with saturating `u64` addition, and `reject_count` also counts makers removed by `CancelResting`. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#scope-state-model--non-goals) for the full list.
 
 ## Architecture Overview
 
@@ -38,24 +43,24 @@ A bounded, deterministic `#![no_std]` Rust limit-order matching kernel and a rep
 flowchart LR
     CLI["clob-cli (Synthetic Order-Flow Fixtures)"] --> CORE["clob-core (#![no_std] Flat-Slab Matching Kernel, mul=0, div_rem=0)"]
     CLI --> REF["clob-ref (Independent std Reference & Model Checks)"]
-    CORE --> G1["clob-guest (RV64IMAC, Single-Site Hash + Zero-MUL __wrap_memset)"]
-    CORE --> G2["clob-binary-jolt-guest (SDK-Free RV64I + Xkeccak Strict)"]
+    CORE --> G1["clob-guest (RV64IMAC, Stateless + Warm, Single-Site Hash + Zero-MUL __wrap_memset)"]
+    CORE --> G2["clob-binary-jolt-guest (Stateless + Warm, SDK-Free RV64I + Xkeccak Strict)"]
     G1 --> JOLT["a16z/jolt (BN254 Dory CPU)"]
     G1 --> JAKITA["a16z/jolt (Akita Lattice CPU, 128-bit Prime Field)"]
     G1 --> NULL["LayerZero-Labs/nullstar (GF 2^128 WHIR / Akita / Flock, Checked-Stores)"]
     G2 --> BJ["a16z/binary-jolt (GF 2^128 WHIR, 1-Cycle KECCAKF_XOR)"]
-    JOLT --> OUT["Identical 96-Byte BatchOutput + 5 Tamper Negative Controls"]
+    JOLT --> OUT["Identical 96-Byte BatchOutput + 5 Tamper Controls (+ 2 Pre-State Controls if Warm)"]
     JAKITA --> OUT
     NULL --> OUT
     BJ --> OUT
     REF --> OUT
 ```
 
-All stacks execute the same `clob-core::execute_batch_slab` batch function on identical deterministic order batches and produce bit-for-bit identical 96-byte `BatchOutput` commitments (`state_root`, `fill_digest`, `ending_seq`, `fill_count`, `reject_count`, `total_fee`), cross-checked against `clob-ref` and 5 CLOB tamper negative controls.
+All stacks execute the same `clob-core` batch function (`execute_batch_slab`, or `execute_warm_batch_slab` for a warm input) on identical deterministic order batches and produce bit-for-bit identical 96-byte `BatchOutput` commitments (`state_root`, `fill_digest`, `ending_seq`, `fill_count`, `reject_count`, `total_fee`), cross-checked against `clob-ref` and 5 CLOB tamper negative controls, plus 2 pre-state controls for warm inputs.
 
 ## Headline Results: 5 Stacks, 3 Commitment Families (`N = 1,024` Balanced Orders, Apple M3 Ultra)
 
-Campaign C: medians of 3 measured fresh processes per row and thread count (`T` is `RAYON_NUM_THREADS`), Keccak-256 commitments, on the guest ELFs tracked in [`scripts/guest-elf-manifest.tsv`](scripts/guest-elf-manifest.tsv). End-to-end covers tracing or Keccak-call discovery, witness generation, proving and verification; one-time preprocessing is excluded.
+Campaign C: medians of 3 measured fresh processes per row and thread count (`T` is `RAYON_NUM_THREADS`), Keccak-256 commitments, stateless batches on the v0.2.0 guest ELFs. The current ELFs take the same guest steps to within 0.1%, and campaign D repeats most of these conditions on them. End-to-end covers tracing or Keccak-call discovery, witness generation, proving and verification; one-time preprocessing is excluded.
 
 | Stack | Commitment family | `prove_ms`, `T = 16` (orders/s) | `prove_ms`, `T = 32` (orders/s) | End-to-end ms, `T = 16` (orders/s) | End-to-end ms, `T = 32` (orders/s) | `verify_ms` (`T = 16` / `32`) | `proof_bytes` | Peak RSS, MiB (`T = 16` / `32`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -76,7 +81,7 @@ xychart-beta
     line [239, 828, 648, 676, 1700, 2162, 6532]
 ```
 
-Both thread counts are shown because they favor different stacks on this 24P + 8E host. Going from `T = 16` to `T = 32`, Dory proves in `12.5%` less time, while every other stack takes `26.8%`–`47.4%` longer. The host also carried other work worth about 5 of its 32 cores, which competes with a 32-thread prover but leaves room for a 16-thread one. [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#3-campaign-c-5-stacks-on-the-current-guest-elfs-16-and-32-threads) §3 has `N = 64` and `256`, ranges, stage breakdowns, thread sweeps, hash comparisons and a reconciliation with the earlier campaigns.
+Both thread counts are shown because they favor different stacks on this 24P + 8E host. Going from `T = 16` to `T = 32`, Dory proves in `12.5%` less time, while every other stack takes `26.8%`–`47.4%` longer. The host also carried other work worth about 5 of its 32 cores, which competes with a 32-thread prover but leaves room for a 16-thread one. [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#3-campaign-c-5-stacks-on-the-v020-guest-elfs-16-and-32-threads) §3 has `N = 64` and `256`, ranges, stage breakdowns, thread sweeps, hash comparisons and a reconciliation with the earlier campaigns.
 
 The stacks do not offer the same security, so compare proof sizes and timings with this table in view:
 
@@ -109,24 +114,47 @@ The remaining findings come from the ablations of campaigns A and B, at `T = 16`
 
 See **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** for scope, memory layout, wire framing, ISA details and tamper checks, and **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full tables, what differs across the stacks, ablations, thread scaling and campaign provenance.
 
+## Warm Books: Authenticated State Continuity (Campaign D)
+
+New in v0.3.0: a batch can continue the book of the previous one. The guest hashes the snapshot it is given, compares the digest with `prev_state_root`, rebuilds the book, and only then matches orders. The table compares 1,024 orders on an empty book with the next 1,024 orders on an authenticated book of 79 resting orders (`T = 16`, medians of 3 fresh processes, current guest ELFs):
+
+| Stack | Cold: `prove_ms` (orders/s) | Warm: `prove_ms` (orders/s) | Warm / cold, `T = 16` | Warm / cold, `T = 32` | `padded_rows`, cold -> warm | Warm `proof_bytes` |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `a16z/jolt` Dory | 4,768.6 (215) | 5,042.4 (203) | `1.06×` | `1.04×` | `2^21` | 91,075 |
+| `a16z/jolt` Akita | 881.6 (1,161) | 939.4 (1,090) | `1.07×` | `1.05×` | `2^21` | 95,253 |
+| `nullstar` Akita, inline Keccak | 1,045.3 (980) | 1,052.6 (973) | `1.01×` | `1.03×` | `2^21` | 116,839 |
+| `nullstar` Akita, `--checked-stores` | 869.7 (1,177) | 887.3 (1,154) | `1.02×` | `1.01×` | `2^20` | 124,937 |
+| `nullstar` WHIR, inline Keccak | 346.4 (2,956) | 357.5 (2,864) | `1.03×` | `1.01×` | `2^21` | 252,727 |
+| `nullstar` WHIR, `--checked-stores` | 238.8 (4,289) | 245.8 (4,166) | `1.03×` | `1.00×` | `2^20` | 246,502 |
+| `a16z/binary-jolt` WHIR | 96.8 (10,582) | 129.1 (7,931) | `1.33×` | `1.26×` | `2^19` -> `2^20` | 281,744 |
+
+- **Inside one padded trace size, state continuity costs `1.00×`–`1.07×` in proving time.** The warm batch has 11%–12% more active rows, but six of the seven stacks do not leave their `2^n` bucket.
+- **`binary-jolt` pays for the bucket, not for the hash.** Its cold batch fills 93.6% of `2^19`, so the warm one doubles the padded trace: `1.33×` the time and `1.9×` the memory. It is still the fastest stack.
+- **The cost follows the depth of the book.** Restoring one resting order and committing to it again takes about 1,600 active rows with inline Keccak, 560 with `--checked-stores` and 410 with the `binary-jolt` port.
+- **A two-batch chain is proved end to end** on `a16z/jolt` Akita, `nullstar` Akita and `binary-jolt`. The public `state_root` of the first proof equals the public `prev_state_root` of the second.
+- **Two new tamper controls** flip one bit of a snapshot order and one of `prev_state_root`. The guest rejects both on every stack.
+- **`rustc 1.101.0` and `#[optimize(size)]` do not speed up proving.** The new compiler ties with 1.99.1. The stabilized attribute barely changes the program, because LLVM inlines the marked functions into callers compiled for speed. A global `-Os` cuts ELFs by up to 35% but executes 1.5%–18.7% more steps. Median proving times of all four builds are within about 3% of each other. The guests are pinned to `1.101.0` at `-Copt-level=3`.
+
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#10-campaign-d-authenticated-warm-books--guest-compiler-ablation) §10 has `N = 256`, `T = 32`, end-to-end times, the restore cost by book depth, the chain, and all four guest builds.
+
 ## Repository Layout
 
-- [`crates/clob-core`](crates/clob-core) — `#![no_std]` deterministic matching kernel: fixed integer ticks/lots, flat bounded slab (`mul = 0, div_rem = 0`), FIFO price-time priority, self-trade prevention (`CancelIncoming` / `CancelResting`), checked overflow guards, `#![no_std]` `PureKeccak256` / `PureSha256` / `PureBlake3`, and optional `alloc` `BTreeMap` / `fee-mul` / `per-order-commit` features.
-- [`crates/clob-ref`](crates/clob-ref) — Independent `std` reference matcher (zero shared matching code with `clob-core`), synthetic deterministic generators (`resting`, `balanced`, `sweeping`), differential parity tests against `sha3` / `sha2` / `blake3`, and omitted-order / STP / overflow model checks.
-- [`crates/clob-cli`](crates/clob-cli) — Deterministic synthetic fixture generator (`--hash keccak256|sha256|blake3`, emitting `input.bin`, `batch.raw`, `trusted_advice.bin`, `expected_output.bin`).
-- [`guests/clob-guest`](guests/clob-guest) — 8 `#![no_std]` RV64IMAC guests (`clob_slab`, `clob_slab_feemul`, `clob_slab_perorder`, `clob_btreemap`, `clob_trusted`, `clob_slab_sha256`, `clob_slab_blake3`, `clob_slab_keccak_advice`) with single-site hash dispatch and zero-`MUL` RV64I `__wrap_memset`.
-- [`guests/clob-binary-jolt-guest`](guests/clob-binary-jolt-guest) — SDK-free `#![no_std]` pure RV64I + `Xkeccak` guest (`clob_slab_bj`, `12,632 B`, `DecodeMode::Strict`, 1-cycle `KECCAKF_XOR`) for `a16z/binary-jolt`.
-- [`prover/jolt-runner`](prover/jolt-runner) (Dory), [`prover/jolt-akita-runner`](prover/jolt-akita-runner) (Akita), [`prover/nullstar-runner`](prover/nullstar-runner) (WHIR, Akita, flock), [`prover/binary-jolt-runner`](prover/binary-jolt-runner) (WHIR) — Fresh-process proving, verification, profiling, input-framing validation, and 5-control CLOB tamper harnesses.
-- [`scripts/`](scripts) — [`verify-all.sh`](scripts/verify-all.sh), [`setup-provers.sh`](scripts/setup-provers.sh), [`build-guests.sh`](scripts/build-guests.sh), [`build-binary-jolt-guest.sh`](scripts/build-binary-jolt-guest.sh), the tracked [`guest-elf-manifest.tsv`](scripts/guest-elf-manifest.tsv), with its checker [`check-guest-elfs.sh`](scripts/check-guest-elfs.sh), the cross-stack [`run-campaign-c.sh`](scripts/run-campaign-c.sh), and one benchmark script per runner: [`run-nullstar-benchmarks.sh`](scripts/run-nullstar-benchmarks.sh), [`run-jolt-benchmarks.sh`](scripts/run-jolt-benchmarks.sh), [`run-jolt-akita-benchmarks.sh`](scripts/run-jolt-akita-benchmarks.sh), [`run-binary-jolt-benchmarks.sh`](scripts/run-binary-jolt-benchmarks.sh).
-- [`benchmarks/data/`](benchmarks/data) — Raw JSONL for all 577 fresh processes (460 measured, 108 warmup, 5 plan, 4 check), with a field schema and a `jq` one-liner that recomputes the medians.
+- [`crates/clob-core`](crates/clob-core) — `#![no_std]` deterministic matching kernel: fixed integer ticks/lots, flat bounded slab (`mul = 0, div_rem = 0`), FIFO price-time priority, self-trade prevention (`CancelIncoming` / `CancelResting`), checked overflow guards, authenticated warm-book execution with canonical snapshot export, `#![no_std]` `PureKeccak256` / `PureSha256` / `PureBlake3`, and optional `alloc` `BTreeMap` / `fee-mul` / `per-order-commit` / `opt-size-cold` features.
+- [`crates/clob-ref`](crates/clob-ref) — Independent `std` reference matcher (zero shared matching code with `clob-core`), synthetic deterministic generators (`resting`, `balanced`, `sweeping`), differential parity tests against `sha3` / `sha2` / `blake3`, omitted-order / STP / overflow model checks, and multi-batch chain and pre-state tamper tests.
+- [`crates/clob-cli`](crates/clob-cli) — Deterministic synthetic fixture generator (`--hash keccak256|sha256|blake3`, emitting `input.bin`, `batch.raw`, `trusted_advice.bin`, `expected_output.bin`). `generate-chain` writes a stateless batch, its book snapshot, and the warm batch that continues it.
+- [`guests/clob-guest`](guests/clob-guest) — 10 `#![no_std]` RV64IMAC guests (`clob_slab`, `clob_slab_feemul`, `clob_slab_perorder`, `clob_btreemap`, `clob_trusted`, `clob_slab_sha256`, `clob_slab_blake3`, `clob_slab_keccak_advice`, `clob_slab_warm`, `clob_slab_warm_keccak_advice`) with single-site hash dispatch and zero-`MUL` RV64I `__wrap_memset`.
+- [`guests/clob-binary-jolt-guest`](guests/clob-binary-jolt-guest) — 2 SDK-free `#![no_std]` pure RV64I + `Xkeccak` guests (`clob_slab_bj`, `12,696 B`, and `clob_slab_warm_bj`, `15,592 B`; `DecodeMode::Strict`, 1-cycle `KECCAKF_XOR`) for `a16z/binary-jolt`.
+- [`prover/jolt-runner`](prover/jolt-runner) (Dory), [`prover/jolt-akita-runner`](prover/jolt-akita-runner) (Akita), [`prover/nullstar-runner`](prover/nullstar-runner) (WHIR, Akita, flock), [`prover/binary-jolt-runner`](prover/binary-jolt-runner) (WHIR) — Fresh-process proving, verification, profiling, and CLOB tamper harnesses (5 verifier controls, plus 2 pre-state controls for warm inputs). They share their input-framing checks in [`prover/shared`](prover/shared).
+- [`scripts/`](scripts) — [`verify-all.sh`](scripts/verify-all.sh), [`setup-provers.sh`](scripts/setup-provers.sh), [`build-guests.sh`](scripts/build-guests.sh), [`build-binary-jolt-guest.sh`](scripts/build-binary-jolt-guest.sh), [`guest-rustc-wrapper.sh`](scripts/guest-rustc-wrapper.sh) (host-independent crate IDs), the tracked [`guest-elf-manifest.tsv`](scripts/guest-elf-manifest.tsv), with its checker [`check-guest-elfs.sh`](scripts/check-guest-elfs.sh), the cross-stack [`run-campaign-c.sh`](scripts/run-campaign-c.sh) and [`run-campaign-d.sh`](scripts/run-campaign-d.sh), and one benchmark script per runner: [`run-nullstar-benchmarks.sh`](scripts/run-nullstar-benchmarks.sh), [`run-jolt-benchmarks.sh`](scripts/run-jolt-benchmarks.sh), [`run-jolt-akita-benchmarks.sh`](scripts/run-jolt-akita-benchmarks.sh), [`run-binary-jolt-benchmarks.sh`](scripts/run-binary-jolt-benchmarks.sh).
+- [`benchmarks/data/`](benchmarks/data) — Raw JSONL for all 963 fresh proving processes (742 measured, 202 warmup, 10 plan, 9 check) and 71 step-count rows, with a field schema and a `jq` one-liner that recomputes the medians.
 
 ## Quickstart & Reproduction
 
-Prerequisites: Rust `1.99.1` with `rustfmt`, `clippy`, `rust-src`, and target `riscv64imac-unknown-none-elf` (plus Rust `1.95.0` with `clippy` for `nullstar-runner`), and `jq` for the benchmark scripts.
+Prerequisites: Rust `1.101.0` with `rustfmt`, `clippy`, `rust-src`, and target `riscv64imac-unknown-none-elf` (plus Rust `1.95.0` with `clippy` for `nullstar-runner`), and `jq` for the benchmark scripts. The compiler ablation of campaign D also needs Rust `1.99.1` with the same target and `rust-src`, and `llvm-objdump`.
 
 ```bash
 # 1. Checks that need no third_party/ prover checkouts: fmt, clippy -D warnings, native & reference
-#    tests, and byte-for-byte parity of all 9 guest ELFs with scripts/guest-elf-manifest.tsv.
+#    tests, and byte-for-byte parity of all 12 guest ELFs with scripts/guest-elf-manifest.tsv.
 #    "Offline" refers to the provers: Cargo still uses its registry and git cache for clob-guest.
 ./scripts/verify-all.sh --offline
 
@@ -141,7 +169,18 @@ Prerequisites: Rust `1.99.1` with `rustfmt`, `clippy`, `rust-src`, and target `r
 ./scripts/build-binary-jolt-guest.sh
 ./scripts/run-campaign-c.sh --samples 3 --min-idle 70
 
-# 5. Or run one prover's own suite (raw JSONL goes to bench-out/<prover>/logs/)
+# 5. Compare warm and cold books and the four guest builds (bench-out/campaign-d/)
+./scripts/run-campaign-d.sh --samples 3 --min-idle 75
+
+# 6. Prove a batch on top of an authenticated book, with all tamper controls. The JSON result is the
+#    last line: the upstream tracer prints a note whenever a tampered input makes the guest panic.
+./target/release/clob-cli generate-chain --workload balanced --warmup-orders 256 --orders 1024 \
+  --out target/chain
+./target/binary-jolt/release/binary-jolt-runner --guest target/guest-artifacts/clob_slab_warm_bj \
+  --fixture target/chain/batch1 --expected-output target/chain/batch1/expected_output.bin \
+  --run-negatives
+
+# 7. Or run one prover's own suite (raw JSONL goes to bench-out/<prover>/logs/)
 ./scripts/run-jolt-akita-benchmarks.sh
 ./scripts/run-nullstar-benchmarks.sh
 ./scripts/run-jolt-benchmarks.sh

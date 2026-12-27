@@ -23,7 +23,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TOOLCHAIN="${VERIFY_TOOLCHAIN:-1.99.1}"
+TOOLCHAIN="${VERIFY_TOOLCHAIN:-1.101.0}"
 NULLSTAR_TOOLCHAIN="${NULLSTAR_TOOLCHAIN:-1.95.0}"
 BASE_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 
@@ -122,7 +122,7 @@ echo "==> [3/5] Running native & independent reference differential tests (defau
 )
 
 if [[ "$SKIP_GUESTS" -eq 0 ]]; then
-  echo "==> [4/5] Verifying byte-for-byte RV64IMAC (8 ELFs) & RV64I+Xkeccak guest build reproducibility"
+  echo "==> [4/5] Verifying byte-for-byte RV64IMAC (10 ELFs) & RV64I+Xkeccak (2 ELFs) guest build reproducibility"
   make_tmp_root
   (
     cd "$REPO_ROOT"
@@ -139,17 +139,18 @@ if [[ "$SKIP_GUESTS" -eq 0 ]]; then
     GUEST_TOOLCHAIN="$TOOLCHAIN" CARGO_TARGET_DIR="$TMP_ROOT/bj-guest-target-2" \
       ./scripts/build-binary-jolt-guest.sh "$TMP_ROOT/bj-guest-out-2"
     echo "=== RV64I+Xkeccak ELF Manifest ==="
-    cat "$TMP_ROOT/bj-guest-out-1/MANIFEST.tsv"
-    diff -u "$TMP_ROOT/bj-guest-out-1/MANIFEST.tsv" "$TMP_ROOT/bj-guest-out-2/MANIFEST.tsv"
+    cat "$TMP_ROOT/bj-guest-out-1/MANIFEST-binary-jolt.tsv"
+    diff -u "$TMP_ROOT/bj-guest-out-1/MANIFEST-binary-jolt.tsv" \
+      "$TMP_ROOT/bj-guest-out-2/MANIFEST-binary-jolt.tsv"
 
     # The same tracked digests must come out of every host OS, architecture and checkout path.
-    cat "$TMP_ROOT/guest-out-1/MANIFEST.tsv" "$TMP_ROOT/bj-guest-out-1/MANIFEST.tsv" \
+    cat "$TMP_ROOT/guest-out-1/MANIFEST.tsv" "$TMP_ROOT/bj-guest-out-1/MANIFEST-binary-jolt.tsv" \
       > "$TMP_ROOT/guest-elf-manifest.tsv"
     if ! diff -u scripts/guest-elf-manifest.tsv "$TMP_ROOT/guest-elf-manifest.tsv"; then
-      echo "error: rebuilt guest ELFs differ from scripts/guest-elf-manifest.tsv (recorded with rustc 1.99.1, built with $TOOLCHAIN)" >&2
+      echo "error: rebuilt guest ELFs differ from scripts/guest-elf-manifest.tsv (recorded with rustc 1.101.0, built with $TOOLCHAIN)" >&2
       exit 1
     fi
-    echo "All 9 guest ELFs match scripts/guest-elf-manifest.tsv"
+    echo "All 12 guest ELFs match scripts/guest-elf-manifest.tsv"
   )
 else
   echo "==> [4/5] Skipping guest ELF reproducibility checks (--skip-guests)"

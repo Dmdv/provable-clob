@@ -5,11 +5,17 @@
 //! Runs Jolt prime-field CPU (Dory, non-ZK default configuration) on 100% synthetic,
 //! deterministic, public order-flow fixtures only.
 
+#[path = "../../shared/framing.rs"]
+mod framing;
+#[path = "../../shared/postcard.rs"]
+mod postcard;
+
 extern crate jolt_inlines_blake3;
 extern crate jolt_inlines_keccak256;
 extern crate jolt_inlines_sha2;
 
 use common::jolt_device::MemoryConfig;
+use framing::{hex, pre_state, pre_state_tampers, GuestRun};
 use jolt::host::{GuestElf, JoltProgramSource, Program};
 use jolt::{
     deserialize_verifier_object, preprocess_program, serialize_verifier_object,
@@ -19,6 +25,7 @@ use jolt::{
 use jolt_program::execution::TraceInputs;
 use jolt_prover::{JoltBackend, ProverConfig};
 use jolt_witness::{JoltVmWitnessConfig, JoltVmWitnessInputs, TraceBackend as WitnessTraceBackend};
+use postcard::{order0_seq_input_offset, split_prefix, validate_postcard_batch_framing};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -32,10 +39,6 @@ use tracer::TracerBackend;
 
 /// Exact native `BatchOutput` length (`clob_core::OUTPUT_BYTES`).
 const EXPECTED_OUTPUT_BYTES: usize = 96;
-/// Canonical batch framing (`clob_core::{WIRE_MAGIC, HEADER_BYTES, ORDER_BYTES}`).
-const BATCH_MAGIC: &[u8] = b"CLOB";
-const BATCH_HEADER_BYTES: usize = 64;
-const BATCH_ORDER_BYTES: u64 = 32;
 
 struct Cli {
     guest_dir: PathBuf,
@@ -121,79 +124,6 @@ fn peak_rss_bytes() -> u64 {
     {
         (usage.ru_maxrss as u64) * 1024
     }
-}
-
-/// Checks that `batch_raw` is exactly one canonical batch and returns its order count.
-fn validate_raw_batch_framing(batch_raw: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = batch_raw.len() as u64;
-    if batch_raw.len() < BATCH_HEADER_BYTES {
-        return Err(format!(
-            "batch is {len} bytes, shorter than the {BATCH_HEADER_BYTES}-byte header"
-        ));
-    }
-    if len > max_input_size {
-        return Err(format!(
-            "batch is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    if &batch_raw[..4] != BATCH_MAGIC {
-        return Err("batch does not start with the CLOB magic".into());
-    }
-    let order_count =
-        u32::from_le_bytes([batch_raw[12], batch_raw[13], batch_raw[14], batch_raw[15]]);
-    let want = BATCH_HEADER_BYTES as u64 + u64::from(order_count) * BATCH_ORDER_BYTES;
-    if len != want {
-        return Err(format!(
-            "batch is {len} bytes, but order_count {order_count} requires exactly {want}"
-        ));
-    }
-    Ok(order_count)
-}
-
-/// Decodes the leading Postcard varint length of `&[u8]` as `(prefix_bytes, payload_len)`.
-/// Returns `None` if it is unterminated, overflows `u64` or is not minimally encoded.
-fn postcard_len_prefix(input_bin: &[u8]) -> Option<(usize, u64)> {
-    let mut len = 0u64;
-    for (idx, &byte) in input_bin.iter().take(10).enumerate() {
-        let bits = u64::from(byte & 0x7f);
-        let shift = 7 * idx as u32;
-        if (bits << shift) >> shift != bits {
-            return None;
-        }
-        len |= bits << shift;
-        if byte & 0x80 == 0 {
-            return (idx == 0 || byte != 0).then_some((idx + 1, len));
-        }
-    }
-    None
-}
-
-/// Checks that `input_bin` is exactly one Postcard `&[u8]` holding one canonical batch and
-/// returns its order count.
-fn validate_postcard_batch_framing(input_bin: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = input_bin.len() as u64;
-    if len > max_input_size {
-        return Err(format!(
-            "input is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    let (prefix_bytes, payload_len) = postcard_len_prefix(input_bin)
-        .ok_or("input does not start with a canonical Postcard length prefix")?;
-    let payload = &input_bin[prefix_bytes..];
-    if payload.len() as u64 != payload_len {
-        return Err(format!(
-            "Postcard prefix claims {payload_len} payload bytes, but {} follow",
-            payload.len()
-        ));
-    }
-    validate_raw_batch_framing(payload, max_input_size)
-}
-
-/// Offset of order 0's `seq` field inside `input.bin`, or `None` for an empty batch.
-fn order0_seq_input_offset(input_bin: &[u8]) -> Option<usize> {
-    let (prefix_bytes, _) = postcard_len_prefix(input_bin)?;
-    let seq_off = prefix_bytes + BATCH_HEADER_BYTES;
-    (seq_off < input_bin.len()).then_some(seq_off)
 }
 
 fn check_native_parity(
@@ -314,6 +244,9 @@ fn run(cli: &Cli) -> Result<Value, String> {
         expected_output.as_deref(),
         public_io.panic,
     )?;
+
+    let pre_state = pre_state(split_prefix(&public_io.inputs).1);
+    let state_root = hex(public_io.outputs.get(..32).unwrap_or_default());
 
     let padded_bound = cli
         .max_trace_length
@@ -505,6 +438,36 @@ fn run(cli: &Cli) -> Result<Value, String> {
             "error": res.err().map(|e| e.to_string()).unwrap_or_default().chars().take(180).collect::<String>(),
         }));
 
+        // Warm inputs only: the guest itself has to refuse a pre-state that does not hash to
+        // `prev_state_root`, so these controls run the guest again instead of the verifier.
+        let (prefix, raw) = split_prefix(&public_io.inputs);
+        for tamper in pre_state_tampers(raw)? {
+            let trace = jolt_program
+                .trace_with(
+                    &mut TracerBackend::new(),
+                    TraceInputs::new(
+                        [prefix, &tamper.raw].concat(),
+                        Vec::new(),
+                        Vec::new(),
+                        trace_mem_config,
+                    ),
+                )
+                .map_err(|e| format!("{}: trace_with: {e}", tamper.control))?;
+            let rejected = GuestRun {
+                panicked: trace.device.panic,
+                outputs: trace.device.outputs,
+            }
+            .rejected();
+            all_ok &= rejected;
+            rows.push(json!({
+                "control": tamper.control,
+                "mutation": tamper.mutation,
+                "expected": "rejected",
+                "actual": if rejected { "rejected" } else { "ACCEPTED" },
+                "rejection_stage": if rejected { "guest_panic" } else { "none" },
+            }));
+        }
+
         // (6) honest re-verify
         let honest = jolt_verifier::verify::<
             VerifierField,
@@ -535,6 +498,10 @@ fn run(cli: &Cli) -> Result<Value, String> {
         "jolt_rev": "708e6a0519e372065b0f504e31c85fb7fe5b5bba",
         "guest": guest_name,
         "fixture": fixture_name,
+        "input_kind": pre_state.input_kind,
+        "resting_before": pre_state.resting_before,
+        "prev_state_root": pre_state.prev_state_root,
+        "state_root": state_root,
         "pcs": "dory-bn254",
         "program_mode": "full",
         "rayon_threads": rayon_threads,
@@ -697,6 +664,7 @@ mod tests {
 
     #[test]
     fn postcard_prefix_must_be_minimal_and_fit_u64() {
+        use postcard::postcard_len_prefix;
         assert_eq!(postcard_len_prefix(&[0x40]), Some((1, 64)));
         assert_eq!(postcard_len_prefix(&[0x80, 0x01]), Some((2, 128)));
         assert_eq!(postcard_len_prefix(&[0xc0, 0x00]), None);

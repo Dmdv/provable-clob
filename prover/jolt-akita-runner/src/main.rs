@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! Fresh-process `a16z/jolt@708e6a05` Akita prover, verifier, and CLOB tamper
 //! negative-control harness for `provable-clob`.
 //!
@@ -10,12 +12,18 @@
 //! `zk` at compile time. Proving runs on the CPU, on 100% synthetic, deterministic, public
 //! order-flow fixtures only.
 
+#[path = "../../shared/framing.rs"]
+mod framing;
+#[path = "../../shared/postcard.rs"]
+mod postcard;
+
 extern crate jolt_inlines_blake3;
 extern crate jolt_inlines_keccak256;
 extern crate jolt_inlines_sha2;
 
 use bincode::config::standard as wire_config;
 use common::jolt_device::{JoltDevice, MemoryConfig, MemoryLayout};
+use framing::{hex, pre_state, pre_state_tampers, GuestRun};
 use jolt_akita::{AkitaChunkProfile, AkitaField, AkitaScheduleArtifacts, AkitaScheme};
 use jolt_field::Ring;
 use jolt_host::{GuestElf, JoltProgramSource, Program};
@@ -29,6 +37,7 @@ use jolt_transcript::{Keccak, ProverState, VerifierState};
 use jolt_verifier::proof::{JoltProof, JoltProofClaims};
 use jolt_verifier::VerifierError;
 use jolt_witness::{JoltVmWitnessConfig, JoltVmWitnessInputs, TraceBackend};
+use postcard::{order0_seq_input_offset, split_prefix, validate_postcard_batch_framing};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -49,10 +58,6 @@ const DENSE_CHUNK_PROFILE: AkitaChunkProfile = AkitaChunkProfile::new(8, 2);
 
 /// Exact native `BatchOutput` length (`clob_core::OUTPUT_BYTES`).
 const EXPECTED_OUTPUT_BYTES: usize = 96;
-/// Canonical batch framing (`clob_core::{WIRE_MAGIC, HEADER_BYTES, ORDER_BYTES}`).
-const BATCH_MAGIC: &[u8] = b"CLOB";
-const BATCH_HEADER_BYTES: usize = 64;
-const BATCH_ORDER_BYTES: u64 = 32;
 
 const USAGE: &str = "usage: jolt-akita-runner --guest <dir> --fixture <dir> \
 [--expected-output <bin>] [--max-trace-length <N>] [--schedule-dir <dir>] [--run-negatives]";
@@ -203,79 +208,6 @@ fn peak_rss_bytes() -> u64 {
     {
         (usage.ru_maxrss as u64) * 1024
     }
-}
-
-/// Checks that `batch_raw` is exactly one canonical batch and returns its order count.
-fn validate_raw_batch_framing(batch_raw: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = batch_raw.len() as u64;
-    if batch_raw.len() < BATCH_HEADER_BYTES {
-        return Err(format!(
-            "batch is {len} bytes, shorter than the {BATCH_HEADER_BYTES}-byte header"
-        ));
-    }
-    if len > max_input_size {
-        return Err(format!(
-            "batch is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    if &batch_raw[..4] != BATCH_MAGIC {
-        return Err("batch does not start with the CLOB magic".into());
-    }
-    let order_count =
-        u32::from_le_bytes([batch_raw[12], batch_raw[13], batch_raw[14], batch_raw[15]]);
-    let want = BATCH_HEADER_BYTES as u64 + u64::from(order_count) * BATCH_ORDER_BYTES;
-    if len != want {
-        return Err(format!(
-            "batch is {len} bytes, but order_count {order_count} requires exactly {want}"
-        ));
-    }
-    Ok(order_count)
-}
-
-/// Decodes the leading Postcard varint length of `&[u8]` as `(prefix_bytes, payload_len)`.
-/// Returns `None` if it is unterminated, overflows `u64` or is not minimally encoded.
-fn postcard_len_prefix(input_bin: &[u8]) -> Option<(usize, u64)> {
-    let mut len = 0u64;
-    for (idx, &byte) in input_bin.iter().take(10).enumerate() {
-        let bits = u64::from(byte & 0x7f);
-        let shift = 7 * idx as u32;
-        if (bits << shift) >> shift != bits {
-            return None;
-        }
-        len |= bits << shift;
-        if byte & 0x80 == 0 {
-            return (idx == 0 || byte != 0).then_some((idx + 1, len));
-        }
-    }
-    None
-}
-
-/// Checks that `input_bin` is exactly one Postcard `&[u8]` holding one canonical batch and
-/// returns its order count.
-fn validate_postcard_batch_framing(input_bin: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = input_bin.len() as u64;
-    if len > max_input_size {
-        return Err(format!(
-            "input is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    let (prefix_bytes, payload_len) = postcard_len_prefix(input_bin)
-        .ok_or("input does not start with a canonical Postcard length prefix")?;
-    let payload = &input_bin[prefix_bytes..];
-    if payload.len() as u64 != payload_len {
-        return Err(format!(
-            "Postcard prefix claims {payload_len} payload bytes, but {} follow",
-            payload.len()
-        ));
-    }
-    validate_raw_batch_framing(payload, max_input_size)
-}
-
-/// Offset of order 0's `seq` field inside `input.bin`, or `None` for an empty batch.
-fn order0_seq_input_offset(input_bin: &[u8]) -> Option<usize> {
-    let (prefix_bytes, _) = postcard_len_prefix(input_bin)?;
-    let seq_off = prefix_bytes + BATCH_HEADER_BYTES;
-    (seq_off < input_bin.len()).then_some(seq_off)
 }
 
 fn check_native_parity(
@@ -438,13 +370,18 @@ fn flip_bit(bytes: &mut [u8], offset: usize, name: &str) -> Result<(), RunnerErr
     Ok(())
 }
 
-/// Runs the 5 CLOB tamper controls plus one on a decoded proof claim, then verifies the
-/// untouched proof again. Fails unless every tampered case is rejected and the last accepted.
+/// Runs the 5 CLOB tamper controls plus one on a decoded proof claim, then the pre-state controls
+/// of a warm input, then verifies the untouched proof again. Fails unless every tampered case is
+/// rejected and the last accepted.
+///
+/// `run_guest` executes the guest on another `input.bin`. The pre-state controls use it because the
+/// guest itself has to refuse a snapshot that does not hash to `prev_state_root`.
 fn run_negative_controls(
     preprocessing: &AkitaVerifierPreprocessing,
     public_io: &JoltDevice,
     proof: &AkitaProof,
     proof_wire: &[u8],
+    run_guest: impl Fn(Vec<u8>) -> Result<GuestRun, RunnerError>,
 ) -> Result<Value, RunnerError> {
     let tampered_io = |mutate: &dyn Fn(&mut JoltDevice) -> Result<(), RunnerError>| {
         let mut io = public_io.clone();
@@ -508,13 +445,30 @@ fn run_negative_controls(
             Outcome::of_verifier(verify(preprocessing, public_io, &bad_claim)),
         ),
     ];
+    let (prefix, raw) = split_prefix(&public_io.inputs);
+    let mut guest_cases = Vec::new();
+    for tamper in pre_state_tampers(raw).map_err(RunnerError::Input)? {
+        let run = run_guest([prefix, &tamper.raw].concat())?;
+        guest_cases.push((tamper.control, tamper.mutation, run.rejected()));
+    }
     let honest = Outcome::of_verifier(verify(preprocessing, public_io, proof));
 
-    let all_ok = cases.iter().all(|(_, _, outcome)| !outcome.accepted()) && honest.accepted();
+    let all_ok = guest_cases.iter().all(|(_, _, rejected)| *rejected)
+        && cases.iter().all(|(_, _, outcome)| !outcome.accepted())
+        && honest.accepted();
     let mut rows: Vec<Value> = cases
         .iter()
         .map(|(control, mutation, outcome)| outcome.to_row(control, mutation, false))
         .collect();
+    rows.extend(guest_cases.iter().map(|(control, mutation, rejected)| {
+        json!({
+            "control": control,
+            "mutation": mutation,
+            "expected": "rejected",
+            "actual": if *rejected { "rejected" } else { "accepted" },
+            "rejection_stage": if *rejected { "guest_panic" } else { "none" },
+        })
+    }));
     rows.push(honest.to_row("honest_reverify_after_negatives", "none", true));
     let rows = json!(rows);
     if all_ok {
@@ -595,13 +549,16 @@ fn run(cli: &Cli) -> Result<Value, RunnerError> {
         ..mem_config
     };
 
+    let trace_guest = |inputs: Vec<u8>| {
+        program
+            .trace_with(
+                &mut TracerBackend::new(),
+                TraceInputs::new(inputs, Vec::new(), Vec::new(), mem_config),
+            )
+            .map_err(RunnerError::stage("trace_with"))
+    };
     let t_trace = Instant::now();
-    let trace = program
-        .trace_with(
-            &mut TracerBackend::new(),
-            TraceInputs::new(inputs, Vec::new(), Vec::new(), mem_config),
-        )
-        .map_err(RunnerError::stage("trace_with"))?;
+    let trace = trace_guest(inputs)?;
     let trace_ms = t_trace.elapsed().as_secs_f64() * 1e3;
 
     let active_rows = trace.dimensions.trace_length;
@@ -680,11 +637,24 @@ fn run(cli: &Cli) -> Result<Value, RunnerError> {
 
     // 6. Optional tamper controls.
     let negatives = if cli.run_negatives {
-        run_negative_controls(&prover_pre.verifier, &public_io, &proof, &proof_wire)?
+        run_negative_controls(
+            &prover_pre.verifier,
+            &public_io,
+            &proof,
+            &proof_wire,
+            |inputs| {
+                trace_guest(inputs).map(|trace| GuestRun {
+                    panicked: trace.device.panic,
+                    outputs: trace.device.outputs,
+                })
+            },
+        )?
     } else {
         Value::Null
     };
     let negatives_all_passed = cli.run_negatives.then_some(true);
+    let pre_state = pre_state(split_prefix(&public_io.inputs).1);
+    let state_root = hex(public_io.outputs.get(..32).unwrap_or_default());
 
     Ok(json!({
         "disclaimer": "NON-ZK RESEARCH PROTOTYPE — synthetic public fixtures only",
@@ -700,6 +670,10 @@ fn run(cli: &Cli) -> Result<Value, RunnerError> {
         "program_mode": "full",
         "guest": guest_name,
         "fixture": dir_name(&cli.fixture_dir),
+        "input_kind": pre_state.input_kind,
+        "resting_before": pre_state.resting_before,
+        "prev_state_root": pre_state.prev_state_root,
+        "state_root": state_root,
         "order_count": order_count,
         "threads": rayon::current_num_threads(),
         "rayon_threads": env::var("RAYON_NUM_THREADS").unwrap_or_else(|_| "default".to_string()),
@@ -1008,6 +982,7 @@ mod tests {
 
     #[test]
     fn postcard_prefix_must_be_minimal_and_fit_u64() {
+        use postcard::postcard_len_prefix;
         assert_eq!(postcard_len_prefix(&[0x40]), Some((1, 64)));
         assert_eq!(postcard_len_prefix(&[0x80, 0x01]), Some((2, 128)));
         assert_eq!(postcard_len_prefix(&[0xc0, 0x00]), None);

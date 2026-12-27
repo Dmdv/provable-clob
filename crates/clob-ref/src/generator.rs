@@ -8,7 +8,9 @@
 //! - [`Workload::Sweeping`]: builds book depth then sweeps multiple price levels aggressively
 //!   (stresses multi-level FIFO matching & fill digest generation).
 
-use clob_core::wire::{BatchHeader, OrderCmd, Side, StpMode, HEADER_BYTES, ORDER_BYTES};
+use clob_core::wire::{
+    BatchHeader, OrderCmd, Side, StpMode, WarmInput, HEADER_BYTES, ORDER_BYTES, WARM_HEADER_BYTES,
+};
 
 pub const DEFAULT_BASE_TICK: u32 = 10_000;
 const MID_OFFSET: u32 = 128;
@@ -178,6 +180,34 @@ pub fn generate_orders_from_seq(
 /// Convenience helper using default `base_tick = 10_000` and `start_seq = 100`.
 pub fn generate_orders(workload: Workload, n: usize, seed: u64) -> Vec<OrderCmd> {
     generate_orders_from_seq(workload, n, seed, DEFAULT_BASE_TICK, 100)
+}
+
+/// Two consecutive batches of one synthetic order stream: `warmup` commands, then `n` more.
+///
+/// Sequence numbers and order IDs continue across the split, so the second batch fills and cancels
+/// orders that the first one left resting. The first batch equals
+/// [`generate_orders_from_seq`] for `warmup` commands.
+pub fn generate_chain_orders(
+    workload: Workload,
+    warmup: usize,
+    n: usize,
+    seed: u64,
+    base_tick: u32,
+) -> (Vec<OrderCmd>, Vec<OrderCmd>) {
+    let mut first = generate_orders_from_seq(workload, warmup + n, seed, base_tick, 0);
+    let second = first.split_off(warmup);
+    (first, second)
+}
+
+/// Frame a book snapshot and the batch that continues it as one `CLBW` warm input.
+pub fn encode_warm_input(snapshot: &[u8], batch: &[u8]) -> Vec<u8> {
+    let snapshot_len = u32::try_from(snapshot.len()).expect("snapshot length fits u32");
+    let batch_len = u32::try_from(batch.len()).expect("batch length fits u32");
+    let mut out = Vec::with_capacity(WARM_HEADER_BYTES + snapshot.len() + batch.len());
+    out.extend_from_slice(&WarmInput::encode_header(snapshot_len, batch_len));
+    out.extend_from_slice(snapshot);
+    out.extend_from_slice(batch);
+    out
 }
 
 /// Serialize `BatchHeader` + `OrderCmd` slice into exact fixed-stride wire bytes.

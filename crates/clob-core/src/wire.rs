@@ -8,7 +8,7 @@
 //! Using power-of-two record stride ensures `offset = 64 + (i << 5)` requires zero
 //! multiplication or division instructions on RV64IMAC.
 
-use crate::DecodeError;
+use crate::{DecodeError, MAX_ORDERS};
 
 pub const WIRE_MAGIC: [u8; 4] = *b"CLOB";
 pub const WIRE_VERSION: u16 = 1;
@@ -92,8 +92,8 @@ pub struct BatchHeader {
     pub start_seq: u64,
     /// Fee rate in units of `1 / 16_384` (see [`MAX_FEE_BPS`]); ignored without `fee-mul`.
     pub fee_bps: u64,
-    /// Chaining tag mixed into both output digests. It is not opened or checked against a book,
-    /// so it does not authenticate any pre-state.
+    /// Mixed into both output digests. Stateless execution never opens it, so there it does not
+    /// authenticate a pre-state; warm execution requires it to be the digest of the snapshot.
     pub prev_state_root: [u8; 32],
 }
 
@@ -138,6 +138,7 @@ impl BatchHeader {
         out
     }
 
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         if bytes.len() < HEADER_BYTES {
             return Err(DecodeError::TooShort);
@@ -354,4 +355,162 @@ fn read_u64_le(bytes: &[u8], off: usize) -> u64 {
         bytes[off + 6],
         bytes[off + 7],
     ])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Authenticated warm-book input: `CLBW` frame = canonical book snapshot + the batch that follows.
+// ---------------------------------------------------------------------------------------------
+
+/// Magic of the canonical book snapshot, the byte stream whose digest is `BatchOutput::state_root`.
+pub const SNAPSHOT_MAGIC: [u8; 16] = *b"CLOB_STATE_V1\0\0\0";
+pub const SNAPSHOT_HEADER_BYTES: usize = 96;
+pub const SNAPSHOT_ORDER_BYTES: usize = 24;
+/// Snapshot length of a full book (`1,024` resting orders).
+pub const MAX_SNAPSHOT_BYTES: usize = SNAPSHOT_HEADER_BYTES + MAX_ORDERS * SNAPSHOT_ORDER_BYTES;
+
+pub const WARM_MAGIC: [u8; 4] = *b"CLBW";
+pub const WARM_VERSION: u16 = 1;
+pub const WARM_HEADER_BYTES: usize = 16;
+
+/// Byte offset of resting order `index` inside a snapshot, which is also the exact length of a
+/// snapshot with `index` orders. Shifts keep the 24-byte stride free of RV64M instructions.
+#[inline]
+pub const fn snapshot_order_offset(index: usize) -> usize {
+    SNAPSHOT_HEADER_BYTES + (index << 4) + (index << 3)
+}
+
+/// Borrowed parts of a warm input: the pre-state snapshot and the batch executed on top of it.
+///
+/// Layout (little-endian): `WARM_MAGIC`, `version: u16`, `reserved: u16 = 0`, `snapshot_len: u32`,
+/// `batch_len: u32`, then exactly `snapshot_len` and `batch_len` bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WarmInput<'a> {
+    pub snapshot: &'a [u8],
+    pub batch: &'a [u8],
+}
+
+impl<'a> WarmInput<'a> {
+    /// Frame header for a snapshot and a batch of the given lengths.
+    pub fn encode_header(snapshot_len: u32, batch_len: u32) -> [u8; WARM_HEADER_BYTES] {
+        let mut out = [0u8; WARM_HEADER_BYTES];
+        out[0..4].copy_from_slice(&WARM_MAGIC);
+        out[4..6].copy_from_slice(&WARM_VERSION.to_le_bytes());
+        out[8..12].copy_from_slice(&snapshot_len.to_le_bytes());
+        out[12..16].copy_from_slice(&batch_len.to_le_bytes());
+        out
+    }
+
+    /// Splits `bytes` into its two parts. The lengths must add up to exactly `bytes.len()`; the
+    /// parts themselves are validated by [`SnapshotHeader::decode`] and [`BatchHeader::decode`].
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, DecodeError> {
+        if bytes.len() < WARM_HEADER_BYTES {
+            return Err(DecodeError::TooShort);
+        }
+        if bytes[0..4] != WARM_MAGIC {
+            return Err(DecodeError::BadMagic);
+        }
+        if u16::from_le_bytes([bytes[4], bytes[5]]) != WARM_VERSION {
+            return Err(DecodeError::UnsupportedVersion);
+        }
+        if (bytes[6] | bytes[7]) != 0 {
+            return Err(DecodeError::InvalidSnapshot);
+        }
+        let snapshot_len = u64::from(read_u32_le(bytes, 8));
+        let batch_len = u64::from(read_u32_le(bytes, 12));
+        // Two `u32` lengths plus 16 cannot overflow `u64`.
+        if WARM_HEADER_BYTES as u64 + snapshot_len + batch_len != bytes.len() as u64 {
+            return Err(DecodeError::LengthMismatch);
+        }
+        let (snapshot, batch) = bytes[WARM_HEADER_BYTES..].split_at(snapshot_len as usize);
+        Ok(Self { snapshot, batch })
+    }
+}
+
+/// Snapshot header fields that decide whether a batch may continue from the snapshot.
+///
+/// The commitment anchor and the fill, reject and fee counters of the previous batch are covered by
+/// the snapshot digest and have no effect on the next batch, so they are not decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapshotHeader {
+    pub base_tick: u32,
+    pub active_orders: u32,
+    pub ending_seq: u64,
+}
+
+impl SnapshotHeader {
+    /// Validates the 96-byte header and the exact length of `snapshot`, but not the orders.
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
+    pub fn decode(snapshot: &[u8]) -> Result<Self, DecodeError> {
+        if snapshot.len() < SNAPSHOT_HEADER_BYTES {
+            return Err(DecodeError::TooShort);
+        }
+        if snapshot[0..16] != SNAPSHOT_MAGIC
+            || snapshot[88] > CommitMode::PerOrder as u8
+            || snapshot[89..96] != [0u8; 7]
+        {
+            return Err(DecodeError::InvalidSnapshot);
+        }
+        let base_tick = read_u32_le(snapshot, 48);
+        if base_tick > MAX_BASE_TICK {
+            return Err(DecodeError::BaseTickOverflow);
+        }
+        let active_orders = read_u32_le(snapshot, 52);
+        if active_orders > MAX_ORDERS as u32 {
+            return Err(DecodeError::InvalidSnapshot);
+        }
+        if snapshot.len() != snapshot_order_offset(active_orders as usize) {
+            return Err(DecodeError::LengthMismatch);
+        }
+        Ok(Self {
+            base_tick,
+            active_orders,
+            ending_seq: read_u64_le(snapshot, 56),
+        })
+    }
+}
+
+/// One resting order of a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapshotOrder {
+    pub side: Side,
+    pub price_tick: u32,
+    pub order_id: u32,
+    pub trader_id: u32,
+    pub qty: u64,
+}
+
+impl SnapshotOrder {
+    /// Decodes one 24-byte record and applies the same field bounds as order entry. The price
+    /// window and the canonical order depend on the book and are checked by its loader.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rec` is shorter than [`SNAPSHOT_ORDER_BYTES`].
+    #[inline]
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
+    pub fn decode(rec: &[u8]) -> Result<Self, DecodeError> {
+        let side = match rec[0] {
+            0 => Side::Bid,
+            1 => Side::Ask,
+            _ => return Err(DecodeError::InvalidSnapshot),
+        };
+        let order = Self {
+            side,
+            price_tick: read_u32_le(rec, 4),
+            order_id: read_u32_le(rec, 8),
+            trader_id: read_u32_le(rec, 12),
+            qty: read_u64_le(rec, 16),
+        };
+        if (rec[1] | rec[2] | rec[3]) != 0
+            || order.order_id == 0
+            || order.order_id == u32::MAX
+            || order.trader_id == 0
+            || order.qty == 0
+            || order.qty > MAX_ORDER_QTY
+        {
+            return Err(DecodeError::InvalidSnapshot);
+        }
+        Ok(order)
+    }
 }

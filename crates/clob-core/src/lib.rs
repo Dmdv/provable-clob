@@ -11,8 +11,11 @@
 //! - Explicit self-trade prevention (Cancel-Incoming / Cancel-Resting) and checked overflow
 //!   guards; malformed orders are deterministically rejected rather than panicking.
 //! - Stateless single-batch execution: [`execute_batch_slab`] and [`execute_batch_btreemap`]
-//!   start from an empty book. `prev_state_root` is a chaining tag mixed into the output
-//!   digests, not an authenticated pre-state snapshot.
+//!   start from an empty book, where `prev_state_root` is only a chaining tag mixed into the
+//!   output digests.
+//! - Authenticated state continuity: [`execute_warm_batch_slab`] and
+//!   [`execute_warm_batch_btreemap`] first rebuild the book from a canonical snapshot that must
+//!   hash to `prev_state_root`, the previous batch's `state_root`.
 //! - Pluggable `BatchHasher` trait so native hosts use pure-Rust Keccak-256 while RV64IMAC
 //!   guests inject Jolt's fused `KECCAK256_ABSORB_PERMUTE_INLINE`.
 //!
@@ -26,6 +29,7 @@ extern crate alloc;
 
 pub mod hash;
 pub mod slab;
+pub mod warm;
 pub mod wire;
 
 #[cfg(feature = "alloc")]
@@ -36,10 +40,13 @@ pub use hash::{
     Sha256Compression, Sha256Hasher,
 };
 pub use slab::{SlabBook, MAX_ORDERS, NUM_TICKS};
+pub use warm::execute_warm_batch_slab;
 pub use wire::{
-    BatchHeader, BatchOutput, CommitMode, OrderCmd, OrderKind, RejectReason, Side, StpMode,
-    HEADER_BYTES, MAX_BASE_TICK, MAX_FEE_BPS, MAX_ORDER_QTY, MAX_PRICE_TICK, ORDER_BYTES,
-    OUTPUT_BYTES, WIRE_MAGIC, WIRE_VERSION,
+    BatchHeader, BatchOutput, CommitMode, OrderCmd, OrderKind, RejectReason, Side, SnapshotHeader,
+    SnapshotOrder, StpMode, WarmInput, HEADER_BYTES, MAX_BASE_TICK, MAX_FEE_BPS, MAX_ORDER_QTY,
+    MAX_PRICE_TICK, MAX_SNAPSHOT_BYTES, ORDER_BYTES, OUTPUT_BYTES, SNAPSHOT_HEADER_BYTES,
+    SNAPSHOT_MAGIC, SNAPSHOT_ORDER_BYTES, WARM_HEADER_BYTES, WARM_MAGIC, WARM_VERSION, WIRE_MAGIC,
+    WIRE_VERSION,
 };
 
 /// Whether the `fee-mul` RV64M ablation feature is compiled into `clob-core`.
@@ -50,8 +57,11 @@ pub const PER_ORDER_COMMIT_FORCED: bool = cfg!(feature = "per-order-commit");
 
 #[cfg(feature = "alloc")]
 pub use btreemap::BTreeBook;
+#[cfg(feature = "alloc")]
+pub use warm::execute_warm_batch_btreemap;
 
-/// Error returned when the outer batch framing itself is structurally invalid.
+/// Error returned when the outer framing of a batch is structurally invalid, or when a warm input
+/// does not carry an authentic, canonical pre-state for its batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
     TooShort,
@@ -60,6 +70,19 @@ pub enum DecodeError {
     LengthMismatch,
     BaseTickOverflow,
     FeeBpsOutOfRange,
+    /// A reserved bit is set, or a snapshot field is out of range or repeats an order ID.
+    InvalidSnapshot,
+    /// The resting orders are not in canonical order: bids from the highest tick down, then asks
+    /// from the lowest tick up.
+    SnapshotCanonicalOrder,
+    /// The best bid of the snapshot is at or above its best ask.
+    SnapshotCrossedBook,
+    /// The snapshot does not hash to the `prev_state_root` of the batch.
+    PreStateRootMismatch,
+    /// The `ending_seq` of the snapshot is not the `start_seq` of the batch.
+    SnapshotSeqMismatch,
+    /// The snapshot and the batch disagree on `base_tick`.
+    SnapshotBaseTickMismatch,
 }
 
 /// Canonical fill event serialized into the fill digest stream.

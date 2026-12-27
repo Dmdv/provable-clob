@@ -5,6 +5,9 @@
 //! `a16z/binary-jolt` is an experimental, unaudited research prototype and is NOT zero-knowledge.
 //! Use 100% synthetic, deterministic, public order-flow fixtures only.
 
+#[path = "../../shared/framing.rs"]
+mod framing;
+
 use binary_jolt_arith::{Addon, Configuration, TraceExponent};
 use binary_jolt_isa::DecodeMode;
 use binary_jolt_prover::backend::BinaryJoltBackend;
@@ -18,6 +21,9 @@ use binary_jolt_verifier::statement::{CheckedInputs, Statement};
 use binary_jolt_verifier::verifier::{verify, ByteAdmission, Single, VerifyRequest};
 use binary_jolt_verifier::whir::WhirBits;
 use common::jolt_device::MemoryConfig;
+use framing::{
+    hex, order0_seq_offset, pre_state, pre_state_tampers, validate_raw_batch_framing, GuestRun,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -30,10 +36,6 @@ use std::time::Instant;
 
 /// Exact native `BatchOutput` length (`clob_core::OUTPUT_BYTES`).
 const EXPECTED_OUTPUT_BYTES: usize = 96;
-/// Canonical batch framing (`clob_core::{WIRE_MAGIC, HEADER_BYTES, ORDER_BYTES}`).
-const BATCH_MAGIC: &[u8] = b"CLOB";
-const BATCH_HEADER_BYTES: usize = 64;
-const BATCH_ORDER_BYTES: u64 = 32;
 
 struct Cli {
     guest_dir: PathBuf,
@@ -142,41 +144,11 @@ fn peak_rss_bytes() -> u64 {
     }
 }
 
-/// Checks that `batch_raw` is exactly one canonical batch and returns its order count.
-///
-/// The guest cannot see `inputs.len()`, so truncated or trailing bytes must be rejected here.
-fn validate_raw_batch_framing(batch_raw: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = batch_raw.len() as u64;
-    if batch_raw.len() < BATCH_HEADER_BYTES {
-        return Err(format!(
-            "batch is {len} bytes, shorter than the {BATCH_HEADER_BYTES}-byte header"
-        ));
-    }
-    if len > max_input_size {
-        return Err(format!(
-            "batch is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    if &batch_raw[..4] != BATCH_MAGIC {
-        return Err("batch does not start with the CLOB magic".into());
-    }
-    let order_count =
-        u32::from_le_bytes([batch_raw[12], batch_raw[13], batch_raw[14], batch_raw[15]]);
-    let want = BATCH_HEADER_BYTES as u64 + u64::from(order_count) * BATCH_ORDER_BYTES;
-    if len != want {
-        return Err(format!(
-            "batch is {len} bytes, but order_count {order_count} requires exactly {want}"
-        ));
-    }
-    Ok(order_count)
-}
-
-/// Flips bit 0 of order 0's `seq`, the first byte after the 64-byte header of `batch.raw`.
+/// Flips bit 0 of order 0's `seq`, the first byte after the 64-byte batch header.
 fn flip_order0_seq(inputs: &mut [u8]) -> Result<(), String> {
-    let byte = inputs
-        .get_mut(BATCH_HEADER_BYTES)
+    let offset = order0_seq_offset(inputs)
         .ok_or("batch.raw too short for order 0 seq mutation (empty batch N=0)")?;
-    *byte ^= 1;
+    inputs[offset] ^= 1;
     Ok(())
 }
 
@@ -293,17 +265,20 @@ fn run(cli: &Cli) -> Result<Value, String> {
     let preprocess_ms = t_pre.elapsed().as_secs_f64() * 1e3;
 
     // 2. Trace & adapt (verifies exact execution, Strict ISA, alignment, and native output parity).
+    let trace_guest = |raw: &[u8]| {
+        trace_adapt(
+            &elf,
+            raw,
+            &program.memory_config,
+            decode,
+            preprocessing.bytecode(),
+            &program.image,
+            program.entry_pc,
+        )
+        .map_err(|e| format!("trace_adapt: {e}"))
+    };
     let t_trace = Instant::now();
-    let traced = trace_adapt(
-        &elf,
-        &batch_raw,
-        &program.memory_config,
-        decode,
-        preprocessing.bytecode(),
-        &program.image,
-        program.entry_pc,
-    )
-    .map_err(|e| format!("trace_adapt: {e}"))?;
+    let traced = trace_guest(&batch_raw)?;
     let trace_adapt_ms = t_trace.elapsed().as_secs_f64() * 1e3;
 
     let trace_cycles = traced.dimensions.trace_length;
@@ -318,6 +293,9 @@ fn run(cli: &Cli) -> Result<Value, String> {
         expected_output.as_deref(),
         traced.device.panic,
     )?;
+
+    let pre_state = pre_state(&traced.device.inputs);
+    let state_root = hex(traced.device.outputs.get(..32).unwrap_or_default());
 
     let mut port_calls: BTreeMap<String, usize> = BTreeMap::new();
     for cycle in &execution.ports {
@@ -336,6 +314,10 @@ fn run(cli: &Cli) -> Result<Value, String> {
             "mode": "trace_only",
             "guest": guest_name,
             "fixture": fixture_name,
+            "input_kind": pre_state.input_kind,
+            "resting_before": pre_state.resting_before,
+            "prev_state_root": pre_state.prev_state_root,
+            "state_root": state_root,
             "configuration": configuration.to_string(),
             "decode_mode": "Strict",
             "program_mode": "Public",
@@ -468,7 +450,7 @@ fn run(cli: &Cli) -> Result<Value, String> {
             "error": res.err().map(|e| e.to_string()).unwrap_or_default().chars().take(180).collect::<String>(),
         }));
 
-        // (3) mutated_order_seq (raw batch starts at offset 0 -> order 0 seq at offset 64)
+        // (3) mutated_order_seq (offset 64 of the batch, which follows the snapshot if there is one)
         let mut st_seq = statement.clone();
         flip_order0_seq(&mut st_seq.device.inputs)?;
         let res = verify(VerifyRequest::bytes(
@@ -526,6 +508,27 @@ fn run(cli: &Cli) -> Result<Value, String> {
             "error": res.err().map(|e| e.to_string()).unwrap_or_default().chars().take(180).collect::<String>(),
         }));
 
+        // Warm inputs only: the guest itself has to refuse a pre-state that does not hash to
+        // `prev_state_root`, so these controls run the guest again instead of the verifier.
+        for tamper in pre_state_tampers(&statement.device.inputs)? {
+            let device = trace_guest(&tamper.raw)
+                .map_err(|e| format!("{}: {e}", tamper.control))?
+                .device;
+            let rejected = GuestRun {
+                panicked: device.panic,
+                outputs: device.outputs,
+            }
+            .rejected();
+            all_ok &= rejected;
+            rows_out.push(json!({
+                "control": tamper.control,
+                "mutation": tamper.mutation,
+                "expected": "rejected",
+                "actual": if rejected { "rejected" } else { "ACCEPTED" },
+                "rejection_stage": if rejected { "guest_panic" } else { "none" },
+            }));
+        }
+
         // (6) honest re-verify
         let honest = verify(VerifyRequest::bytes(
             verifier,
@@ -557,6 +560,10 @@ fn run(cli: &Cli) -> Result<Value, String> {
         "mode": "prove",
         "guest": guest_name,
         "fixture": fixture_name,
+        "input_kind": pre_state.input_kind,
+        "resting_before": pre_state.resting_before,
+        "prev_state_root": pre_state.prev_state_root,
+        "state_root": state_root,
         "configuration": configuration.to_string(),
         "decode_mode": "Strict",
         "program_mode": "Public",

@@ -9,8 +9,10 @@
 //! `SlabBook` initializes with a single zero-fill (`memset`).
 
 use crate::hash::BatchHasher;
+use crate::warm::{load_snapshot, WarmBook};
 use crate::wire::{
-    BatchHeader, BatchOutput, CommitMode, OrderCmd, RejectReason, Side, MAX_ORDER_QTY,
+    BatchHeader, BatchOutput, CommitMode, OrderCmd, RejectReason, Side, SnapshotOrder,
+    MAX_ORDER_QTY, MAX_SNAPSHOT_BYTES,
 };
 use crate::{compute_fill_fee, DecodeError, FillRecord};
 
@@ -109,6 +111,7 @@ pub struct SlabBook {
 
 impl SlabBook {
     #[allow(clippy::large_stack_arrays)]
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     pub fn new(base_tick: u32) -> Self {
         Self {
             nodes: [OrderNode::ZERO; MAX_ORDERS],
@@ -125,6 +128,17 @@ impl SlabBook {
         }
     }
 
+    /// Rebuilds the book that `snapshot` describes, after checking that `snapshot` is canonical,
+    /// that it hashes to `header.prev_state_root`, and that the batch of `header` continues it.
+    pub fn from_snapshot<H: BatchHasher>(
+        header: &BatchHeader,
+        snapshot: &[u8],
+    ) -> Result<Self, DecodeError> {
+        let mut book = Self::new(header.base_tick);
+        load_snapshot::<H, Self>(&mut book, header, snapshot)?;
+        Ok(book)
+    }
+
     #[inline]
     pub fn active_orders(&self) -> u16 {
         self.active_orders
@@ -138,6 +152,7 @@ impl SlabBook {
     }
 
     #[inline]
+    #[cfg_attr(feature = "opt-size-cold", optimize(speed))]
     fn id_find(&self, order_id: u32) -> Option<u16> {
         let mut idx = Self::id_bucket(order_id);
         let mut probes = 0usize;
@@ -252,6 +267,7 @@ impl SlabBook {
     /// ends in a `MUL` by `0x0101_0101_0101_0101`, and `trailing_zeros` to a De Bruijn `MUL` plus
     /// table lookup. Shift-only scans avoid both.
     #[inline]
+    #[cfg_attr(feature = "opt-size-cold", optimize(speed))]
     fn msb64(mut x: u64) -> u32 {
         let mut r = 0u32;
         if (x >> 32) != 0 {
@@ -282,6 +298,7 @@ impl SlabBook {
 
     /// Zero-MUL LSB bit index (`0..=63`) for non-zero `x`.
     #[inline]
+    #[cfg_attr(feature = "opt-size-cold", optimize(speed))]
     fn lsb64(x: u64) -> u32 {
         Self::msb64(x.isolate_lowest_one())
     }
@@ -427,6 +444,37 @@ impl SlabBook {
         raw_input: &[u8],
         trusted_seed: Option<&[u8; 64]>,
     ) -> Result<BatchOutput, DecodeError> {
+        self.execute_batch_tapped::<H>(header, raw_input, trusted_seed, |_| {})
+    }
+
+    /// Like [`Self::execute_batch`], but also writes the canonical snapshot of the resulting book
+    /// to the front of `snapshot` and returns its length.
+    ///
+    /// The snapshot is the exact byte stream hashed into `state_root`, so
+    /// `H::digest(&snapshot[..len]) == output.state_root`.
+    pub fn execute_batch_and_snapshot<H: BatchHasher>(
+        &mut self,
+        header: &BatchHeader,
+        raw_input: &[u8],
+        trusted_seed: Option<&[u8; 64]>,
+        snapshot: &mut [u8; MAX_SNAPSHOT_BYTES],
+    ) -> Result<(BatchOutput, usize), DecodeError> {
+        let mut len = 0usize;
+        let output = self.execute_batch_tapped::<H>(header, raw_input, trusted_seed, |bytes| {
+            snapshot[len..len + bytes.len()].copy_from_slice(bytes);
+            len += bytes.len();
+        })?;
+        Ok((output, len))
+    }
+
+    /// Executes a batch and passes every chunk hashed into `state_root` to `tap` as well.
+    fn execute_batch_tapped<H: BatchHasher>(
+        &mut self,
+        header: &BatchHeader,
+        raw_input: &[u8],
+        trusted_seed: Option<&[u8; 64]>,
+        tap: impl FnMut(&[u8]),
+    ) -> Result<BatchOutput, DecodeError> {
         if BatchHeader::expected_batch_len(header.order_count) != Some(raw_input.len()) {
             return Err(DecodeError::LengthMismatch);
         }
@@ -510,6 +558,7 @@ impl SlabBook {
             fill_count,
             reject_count,
             total_fee,
+            tap,
         );
         let fill_digest = fill_hasher.finalize();
 
@@ -562,6 +611,7 @@ impl SlabBook {
         }
     }
 
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     fn apply_cancel(&mut self, cmd: &OrderCmd, reject_count: &mut u64) -> u8 {
         let Some(handle) = self.id_find(cmd.order_id) else {
             *reject_count = reject_count.saturating_add(1);
@@ -576,6 +626,7 @@ impl SlabBook {
         0
     }
 
+    #[cfg_attr(feature = "opt-size-cold", optimize(speed))]
     fn apply_limit<H: BatchHasher>(
         &mut self,
         header: &BatchHeader,
@@ -696,6 +747,8 @@ impl SlabBook {
         last_reject
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     fn compute_state_root<H: BatchHasher>(
         &self,
         commit_anchor: [u8; 32],
@@ -704,6 +757,7 @@ impl SlabBook {
         fill_count: u64,
         reject_count: u64,
         total_fee: u64,
+        mut tap: impl FnMut(&[u8]),
     ) -> [u8; 32] {
         let mut h = H::new();
         let mut hdr = [0u8; 96];
@@ -717,6 +771,7 @@ impl SlabBook {
         hdr[80..88].copy_from_slice(&total_fee.to_le_bytes());
         hdr[88] = commit_mode as u8;
         h.update(&hdr);
+        tap(&hdr);
 
         // Canonical bids walk: highest tick down to lowest, FIFO within tick.
         let mut w = 4usize;
@@ -730,13 +785,15 @@ impl SlabBook {
                 let mut cur = self.bids[usize::from(tick_idx)].head;
                 while cur != NONE_HANDLE {
                     let node = self.nodes[usize::from(cur - 1)];
-                    h.update(&encode_resting_order(
+                    let rec = encode_resting_order(
                         Side::Bid as u8,
                         self.base_tick + u32::from(tick_idx),
                         node.order_id,
                         node.trader_id,
                         node.qty,
-                    ));
+                    );
+                    h.update(&rec);
+                    tap(&rec);
                     cur = node.next;
                 }
             }
@@ -753,13 +810,15 @@ impl SlabBook {
                 let mut cur = self.asks[usize::from(tick_idx)].head;
                 while cur != NONE_HANDLE {
                     let node = self.nodes[usize::from(cur - 1)];
-                    h.update(&encode_resting_order(
+                    let rec = encode_resting_order(
                         Side::Ask as u8,
                         self.base_tick + u32::from(tick_idx),
                         node.order_id,
                         node.trader_id,
                         node.qty,
-                    ));
+                    );
+                    h.update(&rec);
+                    tap(&rec);
                     cur = node.next;
                 }
             }
@@ -770,7 +829,31 @@ impl SlabBook {
     }
 }
 
+impl WarmBook for SlabBook {
+    #[inline]
+    fn contains_order(&self, order_id: u32) -> bool {
+        self.id_find(order_id).is_some()
+    }
+
+    #[inline]
+    fn rest_order(&mut self, order: &SnapshotOrder, tick_idx: u16) -> bool {
+        self.push_resting(
+            order.order_id,
+            order.trader_id,
+            order.side,
+            tick_idx,
+            order.qty,
+        )
+    }
+
+    #[inline]
+    fn is_crossed(&self) -> bool {
+        matches!((self.best_bid_idx(), self.best_ask_idx()), (Some(bid), Some(ask)) if bid >= ask)
+    }
+}
+
 #[inline]
+#[cfg_attr(feature = "opt-size-cold", optimize(size))]
 pub(crate) fn derive_effective_root<H: BatchHasher>(
     prev_state_root: [u8; 32],
     trusted_seed: Option<&[u8; 64]>,
@@ -789,6 +872,7 @@ pub(crate) fn derive_effective_root<H: BatchHasher>(
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "opt-size-cold", optimize(size))]
 pub(crate) fn commit_per_order<H: BatchHasher>(
     rolling_root: [u8; 32],
     seq: u64,
@@ -817,6 +901,7 @@ pub(crate) fn commit_per_order<H: BatchHasher>(
 }
 
 #[inline]
+#[cfg_attr(feature = "opt-size-cold", optimize(size))]
 pub(crate) fn encode_resting_order(
     side: u8,
     price_tick: u32,

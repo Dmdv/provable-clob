@@ -20,7 +20,7 @@ abs_dir() {
 }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TOOLCHAIN="${VERIFY_TOOLCHAIN:-1.99.1}"
+TOOLCHAIN="${VERIFY_TOOLCHAIN:-1.101.0}"
 BASE_TARGET_DIR="$(abs_dir "${CARGO_TARGET_DIR:-$REPO_ROOT/target}")"
 CLOB_CLI="$BASE_TARGET_DIR/release/clob-cli"
 RUNNER="$BASE_TARGET_DIR/jolt/release/jolt-runner"

@@ -60,7 +60,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-TOOLCHAIN="${VERIFY_TOOLCHAIN:-1.99.1}"
+TOOLCHAIN="${VERIFY_TOOLCHAIN:-1.101.0}"
 BASE_TARGET_DIR="$(abs_dir "${CARGO_TARGET_DIR:-$REPO_ROOT/target}")"
 CLOB_CLI="$BASE_TARGET_DIR/release/clob-cli"
 RUNNER="$BASE_TARGET_DIR/jolt-akita/release/jolt-akita-runner"

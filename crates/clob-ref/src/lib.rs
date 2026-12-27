@@ -12,8 +12,9 @@ use clob_core::wire::{
     BatchHeader, BatchOutput, CommitMode, OrderCmd, RejectReason, Side, HEADER_BYTES,
     MAX_ORDER_QTY, ORDER_BYTES,
 };
-use clob_core::{BatchHasher, DecodeError, MAX_ORDERS, NUM_TICKS};
+use clob_core::{BatchHasher, DecodeError, MAX_BASE_TICK, MAX_ORDERS, NUM_TICKS};
 use sha3::{Digest, Keccak256};
+use std::collections::HashSet;
 
 /// Independent `sha3::Keccak256` oracle implementing [`BatchHasher`].
 pub struct Sha3KeccakOracle(Keccak256);
@@ -40,6 +41,20 @@ struct RefOrder {
     price_tick: u32,
     qty: u64,
     arrival_rank: u64,
+    /// Resting before the batch started, i.e. loaded from a snapshot.
+    carried: bool,
+}
+
+/// What a reference run knows beyond the provable output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferenceRun {
+    pub output: BatchOutput,
+    /// Canonical `CLOB_STATE_V1` bytes of the resulting book, whose digest is `output.state_root`.
+    pub snapshot: Vec<u8>,
+    /// Fills whose maker was resting before the batch started.
+    pub carried_fills: u64,
+    /// Cancels that removed an order resting before the batch started.
+    pub carried_cancels: u64,
 }
 
 /// Independent reference CLOB transition using `Vec` scan and external `sha3::Keccak256`.
@@ -66,7 +81,174 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
     fee_mul_enabled: bool,
     force_per_order_commit: bool,
 ) -> Result<BatchOutput, DecodeError> {
+    run_reference::<H>(
+        raw_input,
+        trusted_seed,
+        fee_mul_enabled,
+        force_per_order_commit,
+    )
+    .map(|run| run.output)
+}
+
+/// Like [`execute_reference_with_hasher`], but also returns the canonical snapshot.
+pub fn run_reference<H: BatchHasher>(
+    raw_input: &[u8],
+    trusted_seed: Option<&[u8; 64]>,
+    fee_mul_enabled: bool,
+    force_per_order_commit: bool,
+) -> Result<ReferenceRun, DecodeError> {
     let header = BatchHeader::decode(raw_input)?;
+    Ok(match_orders::<H>(
+        &header,
+        raw_input,
+        Vec::new(),
+        trusted_seed,
+        fee_mul_enabled,
+        force_per_order_commit,
+    ))
+}
+
+/// Independent reference for [`clob_core::execute_warm_batch_slab`] (external `sha3::Keccak256`).
+pub fn execute_warm_reference(
+    warm_input: &[u8],
+    fee_mul_enabled: bool,
+    force_per_order_commit: bool,
+) -> Result<BatchOutput, DecodeError> {
+    run_warm_reference::<Sha3KeccakOracle>(warm_input, fee_mul_enabled, force_per_order_commit)
+        .map(|run| run.output)
+}
+
+/// Independent reference for warm execution, generic over [`BatchHasher`].
+///
+/// Parses the frame and the snapshot without any `clob-core` codec. Canonical order is checked by
+/// sorting instead of by streaming, and the book is a plain `Vec`.
+pub fn run_warm_reference<H: BatchHasher>(
+    warm_input: &[u8],
+    fee_mul_enabled: bool,
+    force_per_order_commit: bool,
+) -> Result<ReferenceRun, DecodeError> {
+    if warm_input.len() < 16 {
+        return Err(DecodeError::TooShort);
+    }
+    let (frame, body) = warm_input.split_at(16);
+    if &frame[..4] != b"CLBW" {
+        return Err(DecodeError::BadMagic);
+    }
+    if frame[4..6] != [1, 0] {
+        return Err(DecodeError::UnsupportedVersion);
+    }
+    if frame[6..8] != [0, 0] {
+        return Err(DecodeError::InvalidSnapshot);
+    }
+    let snapshot_len = le_u32(&frame[8..12]) as usize;
+    let batch_len = le_u32(&frame[12..16]) as usize;
+    if snapshot_len.checked_add(batch_len) != Some(body.len()) {
+        return Err(DecodeError::LengthMismatch);
+    }
+    let (snapshot, batch) = body.split_at(snapshot_len);
+    let header = BatchHeader::decode(batch)?;
+    let resting = parse_snapshot(snapshot, &header)?;
+    if H::digest(snapshot) != header.prev_state_root {
+        return Err(DecodeError::PreStateRootMismatch);
+    }
+    Ok(match_orders::<H>(
+        &header,
+        batch,
+        resting,
+        None,
+        fee_mul_enabled,
+        force_per_order_commit,
+    ))
+}
+
+/// Validates everything about a snapshot except its digest and returns its orders.
+fn parse_snapshot(snapshot: &[u8], next: &BatchHeader) -> Result<Vec<RefOrder>, DecodeError> {
+    if snapshot.len() < 96 {
+        return Err(DecodeError::TooShort);
+    }
+    let (head, records) = snapshot.split_at(96);
+    if &head[..16] != b"CLOB_STATE_V1\0\0\0" || head[88] > 1 || head[89..].iter().any(|&b| b != 0) {
+        return Err(DecodeError::InvalidSnapshot);
+    }
+    let base_tick = le_u32(&head[48..52]);
+    if base_tick > MAX_BASE_TICK {
+        return Err(DecodeError::BaseTickOverflow);
+    }
+    let active_orders = le_u32(&head[52..56]) as usize;
+    if active_orders > MAX_ORDERS {
+        return Err(DecodeError::InvalidSnapshot);
+    }
+    if records.len() != active_orders * 24 {
+        return Err(DecodeError::LengthMismatch);
+    }
+    if base_tick != next.base_tick {
+        return Err(DecodeError::SnapshotBaseTickMismatch);
+    }
+    if le_u64(&head[56..64]) != next.start_seq {
+        return Err(DecodeError::SnapshotSeqMismatch);
+    }
+
+    let mut orders = Vec::with_capacity(active_orders);
+    for (rank, rec) in records.as_chunks::<24>().0.iter().enumerate() {
+        let order = RefOrder {
+            side: match rec[0] {
+                0 => Side::Bid,
+                1 => Side::Ask,
+                _ => return Err(DecodeError::InvalidSnapshot),
+            },
+            price_tick: le_u32(&rec[4..8]),
+            order_id: le_u32(&rec[8..12]),
+            trader_id: le_u32(&rec[12..16]),
+            qty: le_u64(&rec[16..24]),
+            arrival_rank: rank as u64 + 1,
+            carried: true,
+        };
+        let valid = rec[1..4] == [0, 0, 0]
+            && (base_tick..base_tick + NUM_TICKS as u32).contains(&order.price_tick)
+            && (1..u32::MAX).contains(&order.order_id)
+            && order.trader_id != 0
+            && (1..=MAX_ORDER_QTY).contains(&order.qty);
+        if !valid {
+            return Err(DecodeError::InvalidSnapshot);
+        }
+        orders.push(order);
+    }
+
+    // `arrival_rank` follows the record order, so equal price levels sort as FIFO.
+    let mut sorted = orders.clone();
+    sorted.sort_by_key(|o| match o.side {
+        Side::Bid => (0u8, u32::MAX - o.price_tick, o.arrival_rank),
+        Side::Ask => (1u8, o.price_tick, o.arrival_rank),
+    });
+    if sorted != orders {
+        return Err(DecodeError::SnapshotCanonicalOrder);
+    }
+    let ids: HashSet<u32> = orders.iter().map(|o| o.order_id).collect();
+    if ids.len() != orders.len() {
+        return Err(DecodeError::InvalidSnapshot);
+    }
+    let bids = orders.iter().filter(|o| o.side == Side::Bid);
+    let asks = orders.iter().filter(|o| o.side == Side::Ask);
+    if let (Some(bid), Some(ask)) = (
+        bids.map(|o| o.price_tick).max(),
+        asks.map(|o| o.price_tick).min(),
+    ) {
+        if bid >= ask {
+            return Err(DecodeError::SnapshotCrossedBook);
+        }
+    }
+    Ok(orders)
+}
+
+/// Matches every order of `raw_input` against `resting`.
+fn match_orders<H: BatchHasher>(
+    header: &BatchHeader,
+    raw_input: &[u8],
+    mut resting: Vec<RefOrder>,
+    trusted_seed: Option<&[u8; 64]>,
+    fee_mul_enabled: bool,
+    force_per_order_commit: bool,
+) -> ReferenceRun {
     let commit_mode = if force_per_order_commit || (header.flags & 1) != 0 {
         CommitMode::PerOrder
     } else {
@@ -89,8 +271,10 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
     fill_hasher.update(b"CLOB_FILLS_V1\0\0\0");
     fill_hasher.update(&effective_prev_root);
 
-    let mut resting: Vec<RefOrder> = Vec::new();
-    let mut next_rank = 0u64;
+    // Snapshot orders occupy ranks `1..=resting.len()`.
+    let mut next_rank = resting.len() as u64;
+    let mut carried_fills = 0u64;
+    let mut carried_cancels = 0u64;
     let mut ending_seq = header.start_seq;
     let mut fill_count = 0u64;
     let mut reject_count = 0u64;
@@ -136,7 +320,7 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
             // Cancel
             if let Some(pos) = resting.iter().position(|o| o.order_id == cmd.order_id) {
                 if resting[pos].trader_id == cmd.trader_id {
-                    resting.remove(pos);
+                    carried_cancels += u64::from(resting.remove(pos).carried);
                 } else {
                     reject_count = reject_count.saturating_add(1);
                     reject_code = RejectReason::UnauthorizedCancel as u8;
@@ -213,6 +397,7 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
                         0
                     };
                     fill_count = fill_count.saturating_add(1);
+                    carried_fills += u64::from(maker.carried);
                     total_fee = total_fee.saturating_add(fee);
 
                     let mut rec = [0u8; 48];
@@ -247,6 +432,7 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
                             price_tick: cmd.price_tick,
                             qty: remaining,
                             arrival_rank: next_rank,
+                            carried: false,
                         });
                     }
                 }
@@ -274,7 +460,7 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
         CommitMode::PerOrder => rolling_root,
     };
 
-    let mut state_hasher = H::new();
+    let mut snapshot = Vec::with_capacity(96 + 24 * resting.len());
     let mut hdr = [0u8; 96];
     hdr[0..16].copy_from_slice(b"CLOB_STATE_V1\0\0\0");
     hdr[16..48].copy_from_slice(&commit_anchor);
@@ -285,7 +471,7 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
     hdr[72..80].copy_from_slice(&reject_count.to_le_bytes());
     hdr[80..88].copy_from_slice(&total_fee.to_le_bytes());
     hdr[88] = commit_mode as u8;
-    state_hasher.update(&hdr);
+    snapshot.extend_from_slice(&hdr);
 
     let mut bids: Vec<RefOrder> = resting
         .iter()
@@ -304,7 +490,7 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
         rec[8..12].copy_from_slice(&o.order_id.to_le_bytes());
         rec[12..16].copy_from_slice(&o.trader_id.to_le_bytes());
         rec[16..24].copy_from_slice(&o.qty.to_le_bytes());
-        state_hasher.update(&rec);
+        snapshot.extend_from_slice(&rec);
     }
 
     let mut asks: Vec<RefOrder> = resting
@@ -324,17 +510,30 @@ pub fn execute_reference_with_hasher<H: BatchHasher>(
         rec[8..12].copy_from_slice(&o.order_id.to_le_bytes());
         rec[12..16].copy_from_slice(&o.trader_id.to_le_bytes());
         rec[16..24].copy_from_slice(&o.qty.to_le_bytes());
-        state_hasher.update(&rec);
+        snapshot.extend_from_slice(&rec);
     }
 
-    Ok(BatchOutput {
-        state_root: state_hasher.finalize(),
-        fill_digest: fill_hasher.finalize(),
-        ending_seq,
-        fill_count,
-        reject_count,
-        total_fee,
-    })
+    ReferenceRun {
+        output: BatchOutput {
+            state_root: H::digest(&snapshot),
+            fill_digest: fill_hasher.finalize(),
+            ending_seq,
+            fill_count,
+            reject_count,
+            total_fee,
+        },
+        snapshot,
+        carried_fills,
+        carried_cancels,
+    }
+}
+
+fn le_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes.try_into().expect("4 bytes"))
+}
+
+fn le_u64(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes.try_into().expect("8 bytes"))
 }
 
 fn find_best_crossing(

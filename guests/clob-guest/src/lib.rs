@@ -132,6 +132,7 @@ impl BatchHasher for JoltKeccak256 {
     }
 
     #[inline(never)]
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     fn finalize(mut self) -> [u8; 32] {
         let len = self.buf_len;
         let bytes = self.buf_bytes_mut();
@@ -411,6 +412,7 @@ impl BatchHasher for NullstarCheckedKeccak256 {
     }
 
     #[inline(never)]
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     fn finalize(mut self) -> [u8; 32] {
         let len = self.buf_len;
         let bytes = self.buf_bytes_mut();

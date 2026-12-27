@@ -8,6 +8,12 @@
 //! Inputs, advice, and memory contents are NOT hidden. Use 100% synthetic, deterministic,
 //! public order-flow fixtures only.
 
+#[path = "../../shared/framing.rs"]
+mod framing;
+#[path = "../../shared/postcard.rs"]
+mod postcard;
+
+use framing::{hex, pre_state, pre_state_tampers, GuestRun};
 use magnetar::pcs::flock::DefaultFlock;
 use magnetar::pcs::hash::{DefaultHash, PerRoleHash};
 use magnetar::pcs::{Akita, KeyEnv, Pcs, Precommitment};
@@ -27,6 +33,7 @@ use magnetar::zkvm::prover::params::{Backend, ProgramMode};
 use magnetar::zkvm::prover::ram::RamPublic;
 use magnetar::zkvm::prover::templates::{TemplateProvider, STANDARD_PROVIDERS};
 use magnetar::zkvm::prover::types::PublicJ;
+use postcard::{order0_seq_input_offset, split_prefix, validate_postcard_batch_framing};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -139,10 +146,6 @@ impl KeccakModuleArg {
 
 /// Exact native `BatchOutput` length (`clob_core::OUTPUT_BYTES`).
 const EXPECTED_OUTPUT_BYTES: usize = 96;
-/// Canonical batch framing (`clob_core::{WIRE_MAGIC, HEADER_BYTES, ORDER_BYTES}`).
-const BATCH_MAGIC: &[u8] = b"CLOB";
-const BATCH_HEADER_BYTES: usize = 64;
-const BATCH_ORDER_BYTES: u64 = 32;
 
 struct Cli {
     guest_dir: PathBuf,
@@ -269,79 +272,6 @@ fn peak_rss_bytes() -> u64 {
     {
         (usage.ru_maxrss as u64) * 1024
     }
-}
-
-/// Checks that `batch_raw` is exactly one canonical batch and returns its order count.
-fn validate_raw_batch_framing(batch_raw: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = batch_raw.len() as u64;
-    if batch_raw.len() < BATCH_HEADER_BYTES {
-        return Err(format!(
-            "batch is {len} bytes, shorter than the {BATCH_HEADER_BYTES}-byte header"
-        ));
-    }
-    if len > max_input_size {
-        return Err(format!(
-            "batch is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    if &batch_raw[..4] != BATCH_MAGIC {
-        return Err("batch does not start with the CLOB magic".into());
-    }
-    let order_count =
-        u32::from_le_bytes([batch_raw[12], batch_raw[13], batch_raw[14], batch_raw[15]]);
-    let want = BATCH_HEADER_BYTES as u64 + u64::from(order_count) * BATCH_ORDER_BYTES;
-    if len != want {
-        return Err(format!(
-            "batch is {len} bytes, but order_count {order_count} requires exactly {want}"
-        ));
-    }
-    Ok(order_count)
-}
-
-/// Decodes the leading Postcard varint length of `&[u8]` as `(prefix_bytes, payload_len)`.
-/// Returns `None` if it is unterminated, overflows `u64` or is not minimally encoded.
-fn postcard_len_prefix(input_bin: &[u8]) -> Option<(usize, u64)> {
-    let mut len = 0u64;
-    for (idx, &byte) in input_bin.iter().take(10).enumerate() {
-        let bits = u64::from(byte & 0x7f);
-        let shift = 7 * idx as u32;
-        if (bits << shift) >> shift != bits {
-            return None;
-        }
-        len |= bits << shift;
-        if byte & 0x80 == 0 {
-            return (idx == 0 || byte != 0).then_some((idx + 1, len));
-        }
-    }
-    None
-}
-
-/// Checks that `input_bin` is exactly one Postcard `&[u8]` holding one canonical batch and
-/// returns its order count.
-fn validate_postcard_batch_framing(input_bin: &[u8], max_input_size: u64) -> Result<u32, String> {
-    let len = input_bin.len() as u64;
-    if len > max_input_size {
-        return Err(format!(
-            "input is {len} bytes, above max_input_size {max_input_size}"
-        ));
-    }
-    let (prefix_bytes, payload_len) = postcard_len_prefix(input_bin)
-        .ok_or("input does not start with a canonical Postcard length prefix")?;
-    let payload = &input_bin[prefix_bytes..];
-    if payload.len() as u64 != payload_len {
-        return Err(format!(
-            "Postcard prefix claims {payload_len} payload bytes, but {} follow",
-            payload.len()
-        ));
-    }
-    validate_raw_batch_framing(payload, max_input_size)
-}
-
-/// Offset of order 0's `seq` field inside `input.bin`, or `None` for an empty batch.
-fn order0_seq_input_offset(input_bin: &[u8]) -> Option<usize> {
-    let (prefix_bytes, _) = postcard_len_prefix(input_bin)?;
-    let seq_off = prefix_bytes + BATCH_HEADER_BYTES;
-    (seq_off < input_bin.len()).then_some(seq_off)
 }
 
 /// A requested Keccak module that proves nothing means the wrong guest was selected.
@@ -511,6 +441,35 @@ fn count_m_instructions(
         (run.honest.run.halt_cycle + 1) as u64,
         sample_m_pcs,
     ))
+}
+
+/// Executes the guest on another `input.bin`, without proving. The Keccak advice is derived again,
+/// because it depends on the input.
+fn run_guest<B: Pcs>(cli: &Cli, elf: &[u8], input: Vec<u8>) -> Result<GuestRun, String> {
+    let program = Program::read(&cli.guest_dir).map_err(|e| format!("Program::read: {e}"))?;
+    let mut fixture = Fixture::read(&cli.fixture_dir).map_err(|e| format!("Fixture::read: {e}"))?;
+    fixture.input = input;
+    let Some(module) = cli.keccak_module.to_module() else {
+        let mut machine = program
+            .reference(&fixture)
+            .map_err(|e| format!("Program::reference: {e}"))?;
+        match machine.run(1 << 36) {
+            Ok(true) => {}
+            other => return Err(format!("reference run did not halt: {other:?}")),
+        }
+        return Ok(GuestRun {
+            panicked: machine.panicked(),
+            outputs: machine.outputs().to_vec(),
+        });
+    };
+    let (provider, _) =
+        keccak_shout::prepare_profile(module, elf, &program.config, &mut fixture, 0, 1 << 30)?;
+    let (_, facts, _) =
+        Preprocessed::<B>::full(elf, program.config, &provider.providers())?.parts(&fixture)?;
+    Ok(GuestRun {
+        panicked: facts.panic,
+        outputs: facts.outputs,
+    })
 }
 
 fn verify_tampered_statement<B: Pcs>(
@@ -687,6 +646,9 @@ fn run_with_backend<B: Pcs>(cli: &Cli) -> Result<Value, String> {
     let outputs_match_native =
         check_native_parity(&facts.outputs, expected_output.as_deref(), facts.panic)?;
 
+    let pre_state = pre_state(split_prefix(&parts.statement.inputs).1);
+    let state_root = hex(facts.outputs.get(..32).unwrap_or_default());
+
     let rayon_threads = env::var("RAYON_NUM_THREADS").unwrap_or_else(|_| "default".to_string());
 
     if cli.trace_only {
@@ -702,6 +664,10 @@ fn run_with_backend<B: Pcs>(cli: &Cli) -> Result<Value, String> {
             "mode": "trace_only",
             "guest": cli.guest_dir.file_name().and_then(|s| s.to_str()).unwrap_or("unknown"),
             "fixture": cli.fixture_dir.file_name().and_then(|s| s.to_str()).unwrap_or("unknown"),
+            "input_kind": pre_state.input_kind,
+            "resting_before": pre_state.resting_before,
+            "prev_state_root": pre_state.prev_state_root,
+            "state_root": state_root,
             "pcs": cli.pcs.as_str(),
             "program_mode": actual_mode,
             "has_trusted_advice": trusted_encoding.is_some(),
@@ -918,7 +884,24 @@ fn run_with_backend<B: Pcs>(cli: &Cli) -> Result<Value, String> {
             }));
         }
 
-        // (7) Honest original re-verification
+        // (7) Warm inputs only: the guest itself has to refuse a pre-state that does not hash to
+        // `prev_state_root`, so these controls run the guest again instead of the verifier.
+        let (prefix, raw) = split_prefix(&parts.statement.inputs);
+        for tamper in pre_state_tampers(raw)? {
+            let rejected = run_guest::<B>(cli, &elf, [prefix, &tamper.raw].concat())
+                .map_err(|e| format!("{}: {e}", tamper.control))?
+                .rejected();
+            all_ok &= rejected;
+            rows.push(json!({
+                "control": tamper.control,
+                "mutation": tamper.mutation,
+                "expected": "rejected",
+                "actual": if rejected { "rejected" } else { "ACCEPTED" },
+                "rejection_stage": if rejected { "guest_panic" } else { "none" },
+            }));
+        }
+
+        // (8) Honest original re-verification
         let honest_again =
             e2e::verify_unadmitted::<B>(&vk, &public, trusted_encoding.as_deref(), &narg)
                 .map_err(|e| e.to_string());
@@ -952,6 +935,10 @@ fn run_with_backend<B: Pcs>(cli: &Cli) -> Result<Value, String> {
         "mode": "prove",
         "guest": cli.guest_dir.file_name().and_then(|s| s.to_str()).unwrap_or("unknown"),
         "fixture": cli.fixture_dir.file_name().and_then(|s| s.to_str()).unwrap_or("unknown"),
+        "input_kind": pre_state.input_kind,
+        "resting_before": pre_state.resting_before,
+        "prev_state_root": pre_state.prev_state_root,
+        "state_root": state_root,
         "pcs": cli.pcs.as_str(),
         "program_mode": actual_mode,
         "keccak_module": cli.keccak_module.as_str(),
@@ -1193,6 +1180,7 @@ mod tests {
 
     #[test]
     fn postcard_prefix_must_be_minimal_and_fit_u64() {
+        use postcard::postcard_len_prefix;
         assert_eq!(postcard_len_prefix(&[0x40]), Some((1, 64)));
         assert_eq!(postcard_len_prefix(&[0x80, 0x01]), Some((2, 128)));
         assert_eq!(postcard_len_prefix(&[0xc0, 0x00]), None);

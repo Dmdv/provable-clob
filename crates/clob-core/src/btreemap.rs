@@ -5,13 +5,16 @@
 //! comparison against the flat-slab engine on identical order flow.
 
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::vec::Vec;
 
 use crate::hash::BatchHasher;
 use crate::slab::{
     commit_per_order, derive_effective_root, encode_resting_order, MAX_ORDERS, NUM_TICKS,
 };
+use crate::warm::{load_snapshot, WarmBook};
 use crate::wire::{
-    BatchHeader, BatchOutput, CommitMode, OrderCmd, RejectReason, Side, MAX_ORDER_QTY,
+    BatchHeader, BatchOutput, CommitMode, OrderCmd, RejectReason, Side, SnapshotOrder,
+    MAX_ORDER_QTY,
 };
 use crate::{compute_fill_fee, DecodeError, FillRecord};
 
@@ -30,6 +33,7 @@ pub struct BTreeBook {
 }
 
 impl BTreeBook {
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     pub fn new(base_tick: u32) -> Self {
         Self {
             base_tick,
@@ -37,6 +41,17 @@ impl BTreeBook {
             asks: BTreeMap::new(),
             order_index: BTreeMap::new(),
         }
+    }
+
+    /// Rebuilds the book that `snapshot` describes, with the same checks as
+    /// [`crate::SlabBook::from_snapshot`].
+    pub fn from_snapshot<H: BatchHasher>(
+        header: &BatchHeader,
+        snapshot: &[u8],
+    ) -> Result<Self, DecodeError> {
+        let mut book = Self::new(header.base_tick);
+        load_snapshot::<H, Self>(&mut book, header, snapshot)?;
+        Ok(book)
     }
 
     pub fn active_orders(&self) -> usize {
@@ -60,6 +75,32 @@ impl BTreeBook {
         header: &BatchHeader,
         raw_input: &[u8],
         trusted_seed: Option<&[u8; 64]>,
+    ) -> Result<BatchOutput, DecodeError> {
+        self.execute_batch_tapped::<H>(header, raw_input, trusted_seed, |_| {})
+    }
+
+    /// Like [`Self::execute_batch`], but also returns the canonical snapshot of the resulting
+    /// book, the exact byte stream hashed into `state_root`.
+    pub fn execute_batch_and_snapshot<H: BatchHasher>(
+        &mut self,
+        header: &BatchHeader,
+        raw_input: &[u8],
+        trusted_seed: Option<&[u8; 64]>,
+    ) -> Result<(BatchOutput, Vec<u8>), DecodeError> {
+        let mut snapshot = Vec::new();
+        let output = self.execute_batch_tapped::<H>(header, raw_input, trusted_seed, |bytes| {
+            snapshot.extend_from_slice(bytes);
+        })?;
+        Ok((output, snapshot))
+    }
+
+    /// Executes a batch and passes every chunk hashed into `state_root` to `tap` as well.
+    fn execute_batch_tapped<H: BatchHasher>(
+        &mut self,
+        header: &BatchHeader,
+        raw_input: &[u8],
+        trusted_seed: Option<&[u8; 64]>,
+        tap: impl FnMut(&[u8]),
     ) -> Result<BatchOutput, DecodeError> {
         if BatchHeader::expected_batch_len(header.order_count) != Some(raw_input.len()) {
             return Err(DecodeError::LengthMismatch);
@@ -133,6 +174,7 @@ impl BTreeBook {
             fill_count,
             reject_count,
             total_fee,
+            tap,
         );
         let fill_digest = fill_hasher.finalize();
 
@@ -185,6 +227,7 @@ impl BTreeBook {
         }
     }
 
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     fn apply_cancel(&mut self, cmd: &OrderCmd, reject_count: &mut u64) -> u8 {
         let Some(&(side, price_tick)) = self.order_index.get(&cmd.order_id) else {
             *reject_count = reject_count.saturating_add(1);
@@ -212,6 +255,7 @@ impl BTreeBook {
         0
     }
 
+    #[cfg_attr(feature = "opt-size-cold", optimize(speed))]
     fn apply_limit<H: BatchHasher>(
         &mut self,
         header: &BatchHeader,
@@ -348,6 +392,8 @@ impl BTreeBook {
         last_reject
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(feature = "opt-size-cold", optimize(size))]
     fn compute_state_root<H: BatchHasher>(
         &self,
         commit_anchor: [u8; 32],
@@ -356,6 +402,7 @@ impl BTreeBook {
         fill_count: u64,
         reject_count: u64,
         total_fee: u64,
+        mut tap: impl FnMut(&[u8]),
     ) -> [u8; 32] {
         let mut h = H::new();
         let mut hdr = [0u8; 96];
@@ -369,29 +416,61 @@ impl BTreeBook {
         hdr[80..88].copy_from_slice(&total_fee.to_le_bytes());
         hdr[88] = commit_mode as u8;
         h.update(&hdr);
+        tap(&hdr);
 
         for (&price_tick, queue) in self.bids.iter().rev() {
             for order in queue {
-                h.update(&encode_resting_order(
+                let rec = encode_resting_order(
                     Side::Bid as u8,
                     price_tick,
                     order.order_id,
                     order.trader_id,
                     order.qty,
-                ));
+                );
+                h.update(&rec);
+                tap(&rec);
             }
         }
         for (&price_tick, queue) in &self.asks {
             for order in queue {
-                h.update(&encode_resting_order(
+                let rec = encode_resting_order(
                     Side::Ask as u8,
                     price_tick,
                     order.order_id,
                     order.trader_id,
                     order.qty,
-                ));
+                );
+                h.update(&rec);
+                tap(&rec);
             }
         }
         h.finalize()
+    }
+}
+
+impl WarmBook for BTreeBook {
+    fn contains_order(&self, order_id: u32) -> bool {
+        self.order_index.contains_key(&order_id)
+    }
+
+    fn rest_order(&mut self, order: &SnapshotOrder, _tick_idx: u16) -> bool {
+        let book = match order.side {
+            Side::Bid => &mut self.bids,
+            Side::Ask => &mut self.asks,
+        };
+        book.entry(order.price_tick)
+            .or_default()
+            .push_back(RestingOrder {
+                order_id: order.order_id,
+                trader_id: order.trader_id,
+                qty: order.qty,
+            });
+        self.order_index
+            .insert(order.order_id, (order.side, order.price_tick));
+        true
+    }
+
+    fn is_crossed(&self) -> bool {
+        matches!((self.best_bid_tick(), self.best_ask_tick()), (Some(bid), Some(ask)) if bid >= ask)
     }
 }
